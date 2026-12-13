@@ -155,6 +155,8 @@ private final class ClipboardHotKeyManager {
         unregister()
     }
 
+    var registered: Bool { hotKeyRef != nil && eventHandlerRef != nil }
+
     func registerShiftCmdV() {
         guard hotKeyRef == nil else { return }
 
@@ -318,6 +320,22 @@ public final class ClipboardStore: ObservableObject {
     }
 
     /// Invoked when the user presses the global ⇧⌘V shortcut anywhere on macOS
+    @Published public private(set) var hotkeyRegistered = false
+    @Published public var hidePreview = UserDefaults.standard.bool(forKey: "clipboard.hidePreview") {
+        didSet { UserDefaults.standard.set(hidePreview, forKey: "clipboard.hidePreview") }
+    }
+    @Published public var recordingPaused = UserDefaults.standard.bool(forKey: "clipboard.paused") {
+        didSet {
+            UserDefaults.standard.set(recordingPaused, forKey: "clipboard.paused")
+            captureGeneration &+= 1
+            lastChangeCount = NSPasteboard.general.changeCount
+            if recordingPaused { stopMonitoringTimer() } else { startMonitoringTimer() }
+        }
+    }
+    public var shortcutHint: String {
+        guard globalHotkeyEnabled else { return "快捷键已关闭" }
+        return hotkeyRegistered ? "⇧⌘V 唤出" : "快捷键注册失败，请检查冲突后重新开启"
+    }
     public var onGlobalHotKeyPressed: (() -> Void)?
 
     /// Internal snapshot updated even when UI is hidden (zero SwiftUI diffs while idle)
@@ -352,7 +370,8 @@ public final class ClipboardStore: ObservableObject {
     private let historyFileURL: URL
     private let imagesDirURL: URL
 
-    public init() {
+    public init(enabled: Bool = true) {
+        self.isModuleEnabled = enabled
         let ud = UserDefaults.standard
         let savedMax = ud.integer(forKey: Keys.maxHistoryCount)
         self.maxHistoryCount = [30, 50, 100].contains(savedMax) ? savedMax : 50
@@ -406,7 +425,7 @@ public final class ClipboardStore: ObservableObject {
         } else {
             captureGeneration &+= 1
             stopMonitoringTimer()
-            hotKeyManager?.unregister()
+            syncHotKeyRegistration()
         }
     }
 
@@ -483,7 +502,7 @@ public final class ClipboardStore: ObservableObject {
 
     private func handleLocalPreviewKeyEvent(_ event: NSEvent) -> NSEvent? {
         // Never intercept Spacebar while the user is typing inside the search TextField
-        if NSApp.keyWindow?.firstResponder is NSTextView {
+        if !isSpacePreviewHeld && NSApp.keyWindow?.firstResponder is NSTextView {
             return event
         }
 
@@ -625,6 +644,9 @@ public final class ClipboardStore: ObservableObject {
     }
 
     public func stop() {
+        captureGeneration &+= 1
+        pendingPaste = nil
+        ioQueue.sync {}
         stopMonitoringTimer()
         hotKeyManager?.unregister()
     }
@@ -650,8 +672,10 @@ public final class ClipboardStore: ObservableObject {
     }
 
     public var latestPreviewSubtitle: String {
+        if recordingPaused { return "已暂停记录" }
+        if hidePreview { return "已隐藏内容 · " + shortcutHint }
         guard let first = entries.first ?? latestEntries.first else {
-            return "暂无记录 · ⇧⌘V 唤出"
+            return "暂无记录 · " + shortcutHint
         }
         return first.singleLinePreview
     }
@@ -668,48 +692,86 @@ public final class ClipboardStore: ObservableObject {
 
     /// Copies the entry to the system pasteboard.
     /// Returns `true` when auto-paste (⌘V) was triggered so callers can dismiss the popover if needed.
+    private var pasteTarget: (app: NSRunningApplication, window: CFTypeRef)?
+    private var pendingPaste: Int?
+
+    private func focusedWindow(_ app: NSRunningApplication) -> CFTypeRef? {
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(element, 0.12)
+        var window: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &window) == .success else { return nil }
+        return window
+    }
+
+    public func capturePasteTarget() {
+        pasteTarget = nil
+        pendingPaste = nil
+        guard isModuleEnabled, autoPasteEnabled, AXIsProcessTrusted(),
+              let app = NSWorkspace.shared.frontmostApplication, app != .current,
+              let window = focusedWindow(app) else { return }
+        pasteTarget = (app, window)
+    }
+
+    // Called only after orderOut, never while the panel is still receiving input.
+    public func finishPendingPaste() {
+        defer { pasteTarget = nil; pendingPaste = nil }
+        guard let target = pasteTarget, let change = pendingPaste, !target.app.isTerminated,
+              NSPasteboard.general.changeCount == change else { return }
+        if NSWorkspace.shared.frontmostApplication == .current, NSApp.keyWindow == nil {
+            _ = target.app.activate(options: [])
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            guard let self, self.isModuleEnabled, !self.isScreenAsleep, self.autoPasteEnabled,
+                  !target.app.isTerminated, NSWorkspace.shared.frontmostApplication == target.app,
+                  let window = self.focusedWindow(target.app), CFEqual(window, target.window),
+                  NSPasteboard.general.changeCount == change, AXIsProcessTrusted() else { return }
+            Self.sendCommandVKeystroke(to: target.app.processIdentifier)
+        }
+    }
+
     @discardableResult
     public func copyEntry(_ entry: ClipboardEntry, triggerAutoPaste: Bool = true) -> Bool {
         let pb = NSPasteboard.general
-        pb.clearContents()
-
+        pendingPaste = nil
+        let pbItem = NSPasteboardItem()
         switch entry.kind {
         case .text:
             guard let text = entry.text else { return false }
-            pb.setString(text, forType: .string)
+            guard pbItem.setString(text, forType: .string) else { return false }
         case .image:
             guard let fileName = entry.imageFileName else { return false }
             let fileURL = imagesDirURL.appendingPathComponent(fileName)
-            guard let pngData = try? Data(contentsOf: fileURL) else {
-                statusMessage = "图片文件已丢失"
-                showCopyHUD(title: "复制失败", detail: "图片文件已丢失", isError: true)
+            guard let pngData = try? Data(contentsOf: fileURL),
+                  let image = CGImageSourceCreateWithData(pngData as CFData, nil),
+                  CGImageSourceGetStatus(image) == .statusComplete,
+                  CGImageSourceCreateImageAtIndex(image, 0, nil) != nil else {
+                statusMessage = "图片丢失或损坏"
+                showCopyHUD(title: "复制失败", detail: "图片丢失或损坏", isError: true)
                 return false
             }
             // Write PNG eagerly and supply uncompressed TIFF lazily ONLY if a pasting consumer requests it
             let provider = LazyImagePasteboardProvider(pngData: pngData)
             lazyImagePasteboardProvider = provider
-            let pbItem = NSPasteboardItem()
-            pbItem.setData(pngData, forType: .png)
-            pbItem.setDataProvider(provider, forTypes: [.tiff])
-            pb.writeObjects([pbItem])
+            guard pbItem.setData(pngData, forType: .png),
+                  pbItem.setDataProvider(provider, forTypes: [.tiff]) else { return false }
+        }
+        pb.clearContents()
+        guard pb.writeObjects([pbItem]) else {
+            showCopyHUD(title: "复制失败", detail: "无法写入系统剪贴板", isError: true)
+            return false
         }
 
         // Prevent our own write from being re-captured on the next timer tick
         lastChangeCount = pb.changeCount
 
-        let willAutoPaste = triggerAutoPaste && autoPasteEnabled && AXIsProcessTrusted()
+        let willAutoPaste = triggerAutoPaste && autoPasteEnabled && pasteTarget != nil && AXIsProcessTrusted()
         let preview = entry.singleLinePreview
         let shortDetail = preview.count > 24 ? String(preview.prefix(24)) + "…" : preview
-        let hudTitle = willAutoPaste ? "已复制并粘贴" : (entry.kind == .image ? "已复制图片" : "已复制文本")
+        let hudTitle = entry.kind == .image ? "已复制图片" : "已复制文本"
         markRecentlyCopied(entry.id)
-        showCopyHUD(title: hudTitle, detail: shortDetail, isError: false)
+        showCopyHUD(title: hudTitle, detail: hidePreview ? "" : shortDetail, isError: false)
 
-        if willAutoPaste {
-            // Wait slightly past GlassPopoverPanel's 0.12s dismiss animation so ⌘V lands in the target app
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
-                Self.sendCommandVKeystroke()
-            }
-        }
+        if willAutoPaste { pendingPaste = lastChangeCount }
         return willAutoPaste
     }
 
@@ -755,6 +817,7 @@ public final class ClipboardStore: ObservableObject {
     }
 
     public func clearUnpinned() {
+        captureGeneration &+= 1
         let removedIDs = Set(latestEntries.filter { !$0.isPinned }.map(\.id))
         let removedImages = latestEntries.filter { !$0.isPinned }.compactMap(\.imageFileName)
         latestEntries.removeAll { !$0.isPinned }
@@ -827,7 +890,7 @@ public final class ClipboardStore: ObservableObject {
 
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setString(text, forType: .string)
+        guard pb.setString(text, forType: .string) else { showOCRToast("复制失败"); return }
         lastChangeCount = pb.changeCount
 
         showOCRToast("已复制到剪贴板")
@@ -1072,6 +1135,7 @@ public final class ClipboardStore: ObservableObject {
         } else {
             hotKeyManager?.unregister()
         }
+        hotkeyRegistered = hotKeyManager?.registered == true
     }
 
     private func setupSleepWakeObservers() {
@@ -1107,7 +1171,7 @@ public final class ClipboardStore: ObservableObject {
 
     private func startMonitoringTimer() {
         stopMonitoringTimer()
-        guard isModuleEnabled && !isScreenAsleep else { return }
+        guard isModuleEnabled && !recordingPaused && !isScreenAsleep else { return }
         let newTimer = Timer(timeInterval: 1.2, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.checkPasteboardNow()
@@ -1124,7 +1188,7 @@ public final class ClipboardStore: ObservableObject {
     }
 
     private func checkPasteboardNow() {
-        guard isModuleEnabled else { return }
+        guard isModuleEnabled, !isScreenAsleep, !recordingPaused else { return }
         purgeExpiredIfDue(force: false)
         let pb = NSPasteboard.general
         let currentCount = pb.changeCount
@@ -1356,7 +1420,7 @@ public final class ClipboardStore: ObservableObject {
         entries = latestEntries
     }
 
-    // MARK: - Local Encrypted-Permission Persistence (0600)
+    // MARK: - Local Permission-Restricted Persistence (0600)
 
     private func loadPersistedHistory() {
         guard let data = try? Data(contentsOf: historyFileURL),
@@ -1372,13 +1436,24 @@ public final class ClipboardStore: ObservableObject {
         }
     }
 
+    @Published public private(set) var storageError: String?
+
     private func persistHistoryAsync() {
         let snapshot = latestEntries
         let dir = storageDirURL
         let file = historyFileURL
-        ioQueue.async {
-            if let data = try? JSONEncoder().encode(snapshot) {
-                _ = Self.writeSecureFile(data: data, to: file, directory: dir)
+        ioQueue.async { [weak self] in
+            guard let data = try? JSONEncoder().encode(snapshot),
+                  Self.writeSecureFile(data: data, to: file, directory: dir) else {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.storageError = "历史未能保存到磁盘，请检查剩余空间与文件权限"
+                    if self.isUIActive { self.showCopyHUD(title: "保存失败", detail: self.storageError ?? "", isError: true) }
+                }
+                return
+            }
+            Task { @MainActor [weak self] in
+                if self?.storageError != nil { self?.storageError = nil }
             }
         }
     }
@@ -1419,15 +1494,15 @@ public final class ClipboardStore: ObservableObject {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func sendCommandVKeystroke() {
+    private static func sendCommandVKeystroke(to pid: pid_t) {
         guard let src = CGEventSource(stateID: .combinedSessionState) else { return }
         let vKey = CGKeyCode(kVK_ANSI_V)
         if let keyDown = CGEvent(keyboardEventSource: src, virtualKey: vKey, keyDown: true),
            let keyUp = CGEvent(keyboardEventSource: src, virtualKey: vKey, keyDown: false) {
             keyDown.flags = .maskCommand
             keyUp.flags = .maskCommand
-            keyDown.post(tap: .cghidEventTap)
-            keyUp.post(tap: .cghidEventTap)
+            keyDown.postToPid(pid)
+            keyUp.postToPid(pid)
         }
     }
 }

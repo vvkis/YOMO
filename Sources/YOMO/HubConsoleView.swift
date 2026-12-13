@@ -308,7 +308,7 @@ private struct DashboardHomeView: View {
                     icon: "doc.on.clipboard.fill",
                     tint: .blue,
                     title: "历史剪贴板 & OCR",
-                    subtitle: clipboardStore.totalCount > 0 ? "已保存 \(clipboardStore.totalCount) 条 · ⇧⌘V 快速唤出" : "等待复制记录 · ⇧⌘V 快速唤出",
+                    subtitle: clipboardStore.totalCount > 0 ? "已保存 \(clipboardStore.totalCount) 条 · \(clipboardStore.shortcutHint)" : "等待复制记录 · \(clipboardStore.shortcutHint)",
                     badgeText: nil,
                     isOn: Binding(
                         get: { moduleSettings.clipboardEnabled },

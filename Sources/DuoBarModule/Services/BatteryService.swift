@@ -45,18 +45,18 @@ final class BatteryService: @unchecked Sendable {
     /// only reads the lightweight IOPS power source summary required for the menu bar badge,
     /// skipping the heavy `AppleSmartBattery` IORegistry dictionary dump.
     func sampleBattery(includeDetailedIORegistry: Bool = true, previous: BatteryStats? = nil) -> BatteryStats {
-        var stats = previous ?? BatteryStats()
+        var stats = BatteryStats()
         stats.isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
 
         // 1. High-level IOPS power source info (lightweight, always fast)
         if let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
            let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef],
-           let first = list.first,
-           let desc = IOPSGetPowerSourceDescription(blob, first)?.takeUnretainedValue() as? [String: Any] {
-
+           let desc = list.lazy.compactMap({ source in
+               IOPSGetPowerSourceDescription(blob, source)?.takeUnretainedValue() as? [String: Any]
+           }).first(where: { $0[kIOPSTypeKey as String] as? String == kIOPSInternalBatteryType as String }),
+           let current = desc[kIOPSCurrentCapacityKey as String] as? Int,
+           let maxCap = desc[kIOPSMaxCapacityKey as String] as? Int, current >= 0, maxCap > 0 {
             stats.hasBattery = true
-            let current = desc[kIOPSCurrentCapacityKey as String] as? Int ?? 100
-            let maxCap = desc[kIOPSMaxCapacityKey as String] as? Int ?? 100
             if maxCap > 0 {
                 stats.percentage = min(100, max(0, Int(round((Double(current) / Double(maxCap)) * 100.0))))
             }
@@ -95,10 +95,9 @@ final class BatteryService: @unchecked Sendable {
             }
         } else {
             stats.hasBattery = false
-            stats.percentage = 100
             stats.isPluggedIn = true
-            stats.isCharged = true
-            stats.timeRemainingText = "电源供电"
+            stats.timeRemainingText = "无内置电池读数"
+            return stats
         }
 
         guard includeDetailedIORegistry else {
@@ -178,10 +177,11 @@ final class BatteryService: @unchecked Sendable {
         return stats
     }
 
-    func setLowPowerMode(enabled: Bool, completion: @escaping @Sendable (Bool) -> Void) {
+    func setLowPowerMode(enabled: Bool, pluggedIn: Bool, completion: @escaping @Sendable (Bool) -> Void) {
         let target = enabled ? "1" : "0"
+        let supply = pluggedIn ? "-c" : "-b"
         DispatchQueue.global(qos: .userInitiated).async {
-            let scriptSource = "do shell script \"/usr/bin/pmset -a lowpowermode \(target)\" with administrator privileges"
+            let scriptSource = "do shell script \"/usr/bin/pmset \(supply) lowpowermode \(target)\" with administrator privileges"
             var errorInfo: NSDictionary?
             if let script = NSAppleScript(source: scriptSource) {
                 _ = script.executeAndReturnError(&errorInfo)

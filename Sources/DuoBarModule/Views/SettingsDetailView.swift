@@ -116,7 +116,7 @@ struct SettingsDetailView: View {
                     get: { store.launchAtLogin },
                     set: { store.setLaunchAtLogin($0) }
                 )) {
-                    Text("开机自动启动")
+                    Text(store.loginError ?? "开机自动启动")
                         .font(.system(size: 12, weight: .medium))
                 }
                 .toggleStyle(.switch)

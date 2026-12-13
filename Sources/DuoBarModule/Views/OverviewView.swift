@@ -715,7 +715,7 @@ struct OverviewView: View {
                         .font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(.primary.opacity(0.45))
                 }
-                Text("\(store.battery.percentage)%")
+                Text(store.battery.percentageText)
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(.primary)
                     .monospacedDigit()
@@ -1013,7 +1013,7 @@ struct OverviewView: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    if span >= 4 && clipboardStore.globalHotkeyEnabled {
+                    if span >= 4 && clipboardStore.hotkeyRegistered {
                         Text("⇧⌘V")
                             .font(.system(size: 9, weight: .medium))
                             .foregroundStyle(.secondary)

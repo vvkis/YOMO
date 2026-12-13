@@ -19,7 +19,7 @@ final class WiFiService: NSObject, CLLocationManagerDelegate, CWEventDelegate, @
 
     func startMonitoring() {
         client.delegate = self
-        for type: CWEventType in [.powerDidChange, .ssidDidChange, .linkDidChange] {
+        for type: CWEventType in [.powerDidChange, .ssidDidChange, .linkDidChange, .linkQualityDidChange] {
             try? client.startMonitoringEvent(with: type)
         }
     }
@@ -52,6 +52,10 @@ final class WiFiService: NSObject, CLLocationManagerDelegate, CWEventDelegate, @
     }
 
     func linkDidChangeForWiFiInterface(withName interfaceName: String) {
+        onWiFiEventChanged?()
+    }
+
+    func linkQualityDidChangeForWiFiInterface(withName interfaceName: String, rssi: Int, transmitRate: Double) {
         onWiFiEventChanged?()
     }
 

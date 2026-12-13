@@ -41,6 +41,7 @@ public final class DuoBarStore: ObservableObject {
                 refreshListeningPorts()
             } else if telemetryTab != .ports {
                 pendingKillPortID = nil
+                forceKillEligibleIDs.removeAll()
                 if currentPage == .telemetry {
                     refreshTopProcesses()
                 }
@@ -56,7 +57,7 @@ public final class DuoBarStore: ObservableObject {
     @Published public var isLoadingPorts: Bool = false
     @Published public var portSearchQuery: String = ""
     @Published public var pendingKillPortID: String? = nil
-    @Published public var forceKillEligiblePIDs: Set<Int32> = []
+    @Published public var forceKillEligibleIDs: Set<String> = []
     @Published public var portActionFeedback: String? = nil
 
     /// Latest sampled snapshots used by StatusBadgeRenderer even when popover/console UI is hidden,
@@ -79,7 +80,12 @@ public final class DuoBarStore: ObservableObject {
     private var tickCount = 0
     private var isPopoverOpen = false
     private var isConsoleOpen = false
+    private var sleepGeneration = 0
     private var isScreenAsleep = false
+    @Published public var isChangingWiFiPower = false
+    @Published public var powerError: String?
+    @Published public var loginError: String?
+    public var onLoginChange: (() -> Void)?
     private var isSamplingTelemetry = false
     private var pendingHeavyRefresh = false
     private var pendingForcePublish = false
@@ -107,7 +113,7 @@ public final class DuoBarStore: ObservableObject {
     public var onStatusBarNeedsRedraw: (() -> Void)?
 
     private var isUIActive: Bool {
-        isPopoverOpen || isConsoleOpen
+        !isScreenAsleep && (isPopoverOpen || isConsoleOpen)
     }
 
     public init() {
@@ -190,7 +196,11 @@ public final class DuoBarStore: ObservableObject {
             let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
+                    guard !self.isScreenAsleep else { return }
+                    self.sleepGeneration &+= 1
                     self.isScreenAsleep = true
+                    self.pendingHeavyRefresh = false
+                    self.pendingForcePublish = false
                     self.timer?.invalidate()
                     self.timer = nil
                     self.powerSettleWork?.cancel()
@@ -215,6 +225,7 @@ public final class DuoBarStore: ObservableObject {
                     if notifName == NSWorkspace.didWakeNotification && DisplayPowerState.areAllDisplaysAsleep() {
                         return
                     }
+                    guard self.isScreenAsleep else { return }
                     self.isScreenAsleep = false
                     self.refreshAll(includeHeavy: self.isUIActive, forcePublish: self.isUIActive)
                     self.restartTimer()
@@ -292,12 +303,13 @@ public final class DuoBarStore: ObservableObject {
     }
 
     private func publishLatestSnapshotsToUI() {
-        cpu = latestCPU
-        memory = latestMemory
-        disk = latestDisk
-        network = latestNetwork
-        battery = latestBattery
-        wifi = latestWiFi
+        guard isUIActive else { return }
+        if cpu != latestCPU { cpu = latestCPU }
+        if memory != latestMemory { memory = latestMemory }
+        if disk != latestDisk { disk = latestDisk }
+        if network != latestNetwork { network = latestNetwork }
+        if battery != latestBattery { battery = latestBattery }
+        if wifi != latestWiFi { wifi = latestWiFi }
     }
 
     private func refreshBatteryState(throttled: Bool = false) {
@@ -327,11 +339,16 @@ public final class DuoBarStore: ObservableObject {
         let batSvc = batteryService
         let prevBat = latestBattery
         let detailed = isUIActive
+        let generation = sleepGeneration
         telemetryQueue.async { [weak self] in
             let bat = batSvc.sampleBattery(includeDetailedIORegistry: detailed, previous: prevBat)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isSamplingBattery = false
+                guard !self.isScreenAsleep, generation == self.sleepGeneration else {
+                    if !self.isScreenAsleep { self.refreshAll(includeHeavy: self.isUIActive) }
+                    return
+                }
                 let mergedBat = detailed ? bat : mergeDetailedBatteryFields(from: self.latestBattery, into: bat)
                 self.latestBattery = mergedBat
                 if self.isUIActive {
@@ -414,12 +431,17 @@ public final class DuoBarStore: ObservableObject {
         let wifiSvc = wifiService
         let prevWiFi = latestWiFi
         let mon = systemMonitor
+        let generation = sleepGeneration
         telemetryQueue.async { [weak self] in
             let nextWiFi = wifiSvc.sampleQuickState(previous: prevWiFi)
             let nextNet = mon.sampleNetwork(forceRouteRefresh: true)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isSamplingWiFi = false
+                guard !self.isScreenAsleep, generation == self.sleepGeneration else {
+                    if !self.isScreenAsleep { self.refreshAll(includeHeavy: self.isUIActive) }
+                    return
+                }
                 let merged = mergeWiFiLists(from: self.latestWiFi, into: nextWiFi)
                 self.latestWiFi = merged
                 self.latestNetwork = nextNet
@@ -457,6 +479,7 @@ public final class DuoBarStore: ObservableObject {
         let prevBat = latestBattery
         let prevWiFi = latestWiFi
 
+        let generation = sleepGeneration
         telemetryQueue.async { [weak self] in
             let nextCPU: CPUStats? = includeCPU ? mon.sampleCPU() : nil
             let nextMem = mon.sampleMemory()
@@ -470,6 +493,10 @@ public final class DuoBarStore: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isSamplingTelemetry = false
+                guard !self.isScreenAsleep, generation == self.sleepGeneration else {
+                    if !self.isScreenAsleep { self.refreshAll(includeHeavy: self.isUIActive) }
+                    return
+                }
                 if let nextCPU {
                     self.latestCPU = nextCPU
                 }
@@ -490,7 +517,7 @@ public final class DuoBarStore: ObservableObject {
                 }
 
                 // Only trigger SwiftUI @Published updates when popover or console window is actually visible
-                if self.isUIActive || forcePublish {
+                if self.isUIActive {
                     self.publishLatestSnapshotsToUI()
                 }
                 self.onStatusBarNeedsRedraw?()
@@ -585,7 +612,7 @@ public final class DuoBarStore: ObservableObject {
     }
 
     public func refreshListeningPorts() {
-        guard !isSamplingPorts else { return }
+        guard !isScreenAsleep, isPopoverOpen, currentPage == .telemetry, telemetryTab == .ports, !isSamplingPorts else { return }
         isSamplingPorts = true
         if listeningPorts.isEmpty {
             isLoadingPorts = true
@@ -602,8 +629,8 @@ public final class DuoBarStore: ObservableObject {
                 }
                 self.listeningPorts = scanned
                 // Prune force-kill badges for PIDs that have exited
-                let alivePIDs = Set(scanned.compactMap(\.pid))
-                self.forceKillEligiblePIDs.formIntersection(alivePIDs)
+                let alivePIDs = Set(scanned.map(\.id))
+                self.forceKillEligibleIDs.formIntersection(alivePIDs)
             }
         }
     }
@@ -611,8 +638,8 @@ public final class DuoBarStore: ObservableObject {
     /// Two-step confirmation to prevent accidental kills:
     /// First click arms confirmation for 3 seconds; second click sends SIGTERM (or SIGKILL if stubborn).
     public func requestOrConfirmKill(_ item: ListeningPortItem) {
-        guard !item.requiresSudo, let pid = item.pid, !item.isSelfProcess else {
-            copySudoCommand(item.sudoKillCommand, label: "已复制 sudo 终止命令")
+        guard !item.requiresSudo, item.pid != nil, item.processStart != nil, !item.isSelfProcess else {
+            showPortFeedback("无法核实进程身份，仅支持查看")
             return
         }
 
@@ -635,24 +662,43 @@ public final class DuoBarStore: ObservableObject {
         pendingKillPortID = nil
         pendingKillResetWork?.cancel()
 
-        let useForce = forceKillEligiblePIDs.contains(pid)
-        let result = systemMonitor.terminateProcess(pid: pid, force: useForce)
+        let useForce = forceKillEligibleIDs.contains(item.id)
+        let monitor = systemMonitor
+        let generation = sleepGeneration
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let stillListening = monitor.sampleListeningPorts().contains { $0.id == item.id }
+            DispatchQueue.main.async {
+                guard let self, self.isPopoverOpen, self.currentPage == .telemetry, self.telemetryTab == .ports,
+                      !self.isScreenAsleep, self.sleepGeneration == generation else { return }
+                guard stillListening else {
+                    self.showPortFeedback("监听关系已变化，取消操作")
+                    self.refreshListeningPorts()
+                    return
+                }
+                self.finishTermination(item, useForce: useForce)
+            }
+        }
+    }
+
+    private func finishTermination(_ item: ListeningPortItem, useForce: Bool) {
+        guard let pid = item.pid else { return }
+        let result = systemMonitor.terminateProcess(item, force: useForce)
         switch result {
         case .success:
             if !useForce {
-                forceKillEligiblePIDs.insert(pid)
+                forceKillEligibleIDs.insert(item.id)
                 showPortFeedback("已发送结束信号到 :\(item.port) (PID \(pid))")
             } else {
-                showPortFeedback("已强制结束 :\(item.port) (PID \(pid))")
+                showPortFeedback("已发送强制结束信号至 :\(item.port) (PID \(pid))")
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 self?.refreshListeningPorts()
             }
         case .alreadyExited:
-            showPortFeedback("端口 :\(item.port) 已释放")
+            showPortFeedback("原进程已退出，正在重新检查")
             refreshListeningPorts()
         case .permissionDenied:
-            copySudoCommand(item.sudoKillCommand, label: "权限不足，已自动复制 sudo 终止命令")
+            showPortFeedback("权限不足，未结束进程")
         case .protectedProcess:
             showPortFeedback("受保护进程，不允许结束")
         case .failed(let msg):
@@ -663,8 +709,7 @@ public final class DuoBarStore: ObservableObject {
     public func copySudoCommand(_ command: String, label: String = "已复制 sudo 命令") {
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setString(command, forType: .string)
-        showPortFeedback(label)
+        showPortFeedback(pb.setString(command, forType: .string) ? label : "复制失败")
     }
 
     private func showPortFeedback(_ message: String) {
@@ -684,9 +729,9 @@ public final class DuoBarStore: ObservableObject {
     public func scanNearbyWiFi() {
         guard latestWiFi.isPoweredOn, !latestWiFi.isScanning else { return }
         latestWiFi.isScanning = true
-        latestWiFi.lastError = nil
+        latestWiFi.scanError = nil
         if isUIActive {
-            wifi = latestWiFi
+            if wifi != latestWiFi { wifi = latestWiFi }
         }
         let current = latestWiFi.currentSSID
         let rssi = latestWiFi.rssi
@@ -701,7 +746,7 @@ public final class DuoBarStore: ObservableObject {
                     self.latestWiFi.knownNetworks = knownNearby
                     self.latestWiFi.nearbyNetworks = otherNearby
                     if let error {
-                        self.latestWiFi.lastError = error
+                        self.latestWiFi.scanError = error
                     }
                 } else {
                     self.latestWiFi.knownNetworks = []
@@ -715,46 +760,29 @@ public final class DuoBarStore: ObservableObject {
     }
 
     public func setWiFiPower(_ on: Bool) {
-        let iface = latestWiFi.interfaceName
-        latestWiFi.isPoweredOn = on
+        guard !isChangingWiFiPower, latestWiFi.connectingSSID == nil else { return }
+        isChangingWiFiPower = true
         latestWiFi.lastError = nil
-        if !on {
-            latestWiFi.isConnected = false
-            latestWiFi.currentSSID = nil
-            latestWiFi.knownNetworks = []
-            latestWiFi.nearbyNetworks = []
-            latestWiFi.isScanning = false
-            latestWiFi.connectingSSID = nil
-            passwordTargetSSID = nil
-            passwordInput = ""
-        }
-        if isUIActive {
-            wifi = latestWiFi
-        }
-        onStatusBarNeedsRedraw?()
-        wifiService.setPower(on, interfaceName: iface) { [weak self] ok, err in
+        wifiService.setPower(on, interfaceName: latestWiFi.interfaceName) { [weak self] ok, err in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if !ok {
-                    self.latestWiFi.lastError = err ?? "无法切换 Wi-Fi 状态"
-                    if self.isUIActive {
-                        self.wifi = self.latestWiFi
-                    }
+                self.isChangingWiFiPower = false
+                if !ok { self.latestWiFi.lastError = err ?? "无法切换 Wi-Fi 状态" }
+                if ok && !on {
+                    self.passwordTargetSSID = nil
+                    self.passwordInput = ""
                 }
                 self.refreshWiFiQuickState(throttled: false)
-                if ok && on && self.isPopoverOpen && self.currentPage == .wifi {
-                    self.scanNearbyWiFi()
-                }
             }
         }
     }
 
     public func connectKnownWiFi(ssid: String) {
-        guard latestWiFi.isPoweredOn, latestWiFi.connectingSSID == nil else { return }
+        guard !isChangingWiFiPower, latestWiFi.isPoweredOn, latestWiFi.connectingSSID == nil else { return }
         latestWiFi.connectingSSID = ssid
         latestWiFi.lastError = nil
         if isUIActive {
-            wifi = latestWiFi
+            if wifi != latestWiFi { wifi = latestWiFi }
         }
         let iface = latestWiFi.interfaceName
         wifiService.connectToKnownNetwork(ssid: ssid, interfaceName: iface) { [weak self] ok, err in
@@ -776,11 +804,11 @@ public final class DuoBarStore: ObservableObject {
     }
 
     public func connectNearbyWiFi(ssid: String, password: String?) {
-        guard latestWiFi.isPoweredOn, latestWiFi.connectingSSID == nil else { return }
+        guard !isChangingWiFiPower, latestWiFi.isPoweredOn, latestWiFi.connectingSSID == nil else { return }
         latestWiFi.connectingSSID = ssid
         latestWiFi.lastError = nil
         if isUIActive {
-            wifi = latestWiFi
+            if wifi != latestWiFi { wifi = latestWiFi }
         }
         wifiService.connectToNearbyNetwork(ssid: ssid, password: password) { [weak self] ok, err in
             Task { @MainActor [weak self] in
@@ -829,6 +857,7 @@ public final class DuoBarStore: ObservableObject {
                 refreshTopProcesses()
             }
         } else if wasTelemetry {
+            forceKillEligibleIDs.removeAll()
             systemMonitor.resetProcessSampler()
             pendingKillResetWork?.cancel()
             portFeedbackResetWork?.cancel()
@@ -840,6 +869,7 @@ public final class DuoBarStore: ObservableObject {
     public func resetNavigation() {
         isPopoverOpen = false
         if currentPage == .telemetry {
+            forceKillEligibleIDs.removeAll()
             systemMonitor.resetProcessSampler()
         }
         pendingKillResetWork?.cancel()
@@ -857,16 +887,13 @@ public final class DuoBarStore: ObservableObject {
     public func toggleLowPowerMode() {
         guard !isTogglingLPM else { return }
         isTogglingLPM = true
+        powerError = nil
         let next = !battery.isLowPowerMode
-        batteryService.setLowPowerMode(enabled: next) { [weak self] ok in
+        batteryService.setLowPowerMode(enabled: next, pluggedIn: battery.isPluggedIn) { [weak self] ok in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.isTogglingLPM = false
-                if ok {
-                    self.battery.isLowPowerMode = next
-                    self.latestBattery.isLowPowerMode = next
-                    self.onStatusBarNeedsRedraw?()
-                }
+                if !ok { self.powerError = "未能更改，请检查授权或电源设置" }
                 self.refreshBatteryState(throttled: false)
             }
         }
@@ -879,7 +906,9 @@ public final class DuoBarStore: ObservableObject {
     // MARK: - Login Item
 
     public func refreshLaunchAtLoginState() {
-        launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        let status = SMAppService.mainApp.status
+        launchAtLogin = status == .enabled
+        loginError = status == .requiresApproval ? "请在系统设置的登录项中批准 YOMO" : nil
     }
 
     public func setLaunchAtLogin(_ enabled: Bool) {
@@ -889,8 +918,13 @@ public final class DuoBarStore: ObservableObject {
             } else {
                 try SMAppService.mainApp.unregister()
             }
-        } catch {}
+        } catch {
+            refreshLaunchAtLoginState()
+            loginError = error.localizedDescription
+            return
+        }
         refreshLaunchAtLoginState()
+        onLoginChange?()
     }
 }
 
@@ -907,16 +941,18 @@ private func mergeWiFiLists(from current: WiFiState, into sampled: WiFiState) ->
     }
     merged.isScanning = current.isScanning
     merged.connectingSSID = current.connectingSSID
+    merged.scanError = sampled.isPoweredOn ? current.scanError : nil
     merged.lastError = current.lastError
     return merged
 }
 
 private func mergeDetailedBatteryFields(from current: BatteryStats, into sampled: BatteryStats) -> BatteryStats {
     var merged = sampled
-    if current.cycleCount > 0 {
+    guard sampled.hasBattery && current.hasBattery else { return sampled }
+    if current.cycleCount != nil {
         merged.cycleCount = current.cycleCount
     }
-    if current.healthPercent > 0 {
+    if current.healthPercent != nil {
         merged.healthPercent = current.healthPercent
     }
     if sampled.isPluggedIn {

@@ -31,6 +31,7 @@ private struct BadgeRenderKey: Equatable {
     let wifiBars: Int
     let topPctInt: Int
     let memoryPressure: MemoryStats.Pressure
+    let cpuWarning: Bool
     let cpuPctInt: Int
     let speedBucket: String
     let style: BadgeStyle
@@ -73,7 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         audioBluetoothStore = AudioBluetoothStore()
         scrollReverserStore = ScrollReverserStore()
         scrollReverserStore.syncWithModuleEnabled(moduleSettings.scrollReverserEnabled)
-        clipboardStore = ClipboardStore()
+        clipboardStore = ClipboardStore(enabled: moduleSettings.clipboardEnabled)
         clipboardStore.onGlobalHotKeyPressed = { [weak self] in
             self?.toggleClipboardFromHotKey()
         }
@@ -81,6 +82,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         keyboardLockStore = KeyboardLockStore()
         keyboardLockStore.syncWithModuleEnabled(moduleSettings.keyboardLockEnabled)
         spaceCleanerStore = SpaceCleanerStore()
+        duoBarStore.onLoginChange = { [weak self] in
+            if self?.spaceCleanerStore.hasScannedStartupItems == true { self?.spaceCleanerStore.refreshStartupItems() }
+        }
         spaceCleanerStore.onSelfLoginItemChanged = { [weak self] in
             self?.duoBarStore.refreshLaunchAtLoginState()
         }
@@ -257,7 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let maxScale = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2.0
 
         let key = BadgeRenderKey(
-            batteryPct: bat.percentage,
+            batteryPct: bat.hasBattery ? bat.percentage : -1,
             isCharging: bat.isCharging,
             isPluggedIn: bat.isPluggedIn,
             isLPM: bat.isLowPowerMode,
@@ -265,6 +269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             wifiBars: wifi.signalBars,
             topPctInt: Int(round(topPct)),
             memoryPressure: mem.pressureLevel,
+            cpuWarning: showsCPUInBadge && cpu.totalUsage >= 80,
             cpuPctInt: cpuKey,
             speedBucket: speedKey,
             style: style,
@@ -292,6 +297,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 
         button.image = image
+        let batteryLabel = bat.hasBattery ? "电量 \(bat.percentageText)" : "无内置电池读数"
+        let speed = showsSpeedInBadge ? "，\(net.dominantIsUpload ? "上传" : "下载") \(speedKey)" : ""
+        button.setAccessibilityLabel("YOMO，\(batteryLabel)，内存 \(Int(round(topPct)))%，压力\(mem.pressureLevel.rawValue)\(speed)")
         let targetLength = image.size.width
         if abs(statusItem.length - targetLength) > 0.1 {
             statusItem.length = targetLength
@@ -325,6 +333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 keyboardLockStore.refreshPermissionState()
             }
             button.highlight(true)
+            clipboardStore.capturePasteTarget()
             panel.show(relativeTo: button)
             startOutsideClickMonitor()
         }
@@ -352,12 +361,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if !panel.isEffectivelyVisible {
             button.highlight(true)
+            clipboardStore.capturePasteTarget()
             panel.show(relativeTo: button)
             startOutsideClickMonitor()
         }
     }
 
     private func handlePanelClosed() {
+        clipboardStore.finishPendingPaste()
         statusItem.button?.highlight(false)
         stopOutsideClickMonitor()
         duoBarStore.resetNavigation()

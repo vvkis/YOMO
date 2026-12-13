@@ -212,7 +212,7 @@ public struct ClipboardPopoverView: View {
 
             // 5. Footer
             HStack {
-                Text("按住空格预览 · 共 \(store.totalCount) 条 · ⇧⌘V")
+                Text("按住空格预览 · 共 \(store.totalCount) 条 · \(store.shortcutHint)")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -751,9 +751,18 @@ public struct ClipboardConsoleView: View {
 
                 ConsoleRowDivider()
 
+                if let error = store.storageError { Text(error).foregroundStyle(.orange) }
+                ConsoleRow(title: "暂停记录", subtitle: "暂停期间仍可使用历史记录，恢复时跳过期间复制的内容") {
+                    ConsoleSwitch(isOn: $store.recordingPaused)
+                }
+                ConsoleRowDivider()
+                ConsoleRow(title: "隐藏内容预览", subtitle: "在概览和复制提示中隐藏剪贴板内容") {
+                    ConsoleSwitch(isOn: $store.hidePreview)
+                }
+                ConsoleRowDivider()
                 ConsoleRow(
                     title: "全局快捷键唤出",
-                    subtitle: "任意应用中按下 ⇧⌘V 立即弹出历史剪贴板"
+                    subtitle: store.shortcutHint
                 ) {
                     ConsoleSwitch(isOn: $store.globalHotkeyEnabled)
                 }

@@ -7,6 +7,7 @@ final class SystemMonitor: @unchecked Sendable {
     private let stateLock = NSLock()
     private let hostPort: mach_port_t
     private let cachedPageSize: vm_size_t
+    private var cpuTimestamp = Date.distantPast
     private var prevCPUTicks: host_cpu_load_info?
     private var prevNetBytes: (iface: String, rx: UInt64, tx: UInt64, time: TimeInterval)?
     private var lastNetSpeed: (iface: String, down: Double, up: Double)?
@@ -57,6 +58,12 @@ final class SystemMonitor: @unchecked Sendable {
         var totalPct = 0.0
 
         stateLock.lock()
+        let date = Date()
+        if date.timeIntervalSince(cpuTimestamp) > 12 || result != KERN_SUCCESS {
+            prevCPUTicks = nil
+            cpuHistory.removeAll()
+        }
+        cpuTimestamp = date
         if result == KERN_SUCCESS {
             if let prev = prevCPUTicks {
                 let dUser = Double(info.cpu_ticks.0 &- prev.cpu_ticks.0)
@@ -215,7 +222,7 @@ final class SystemMonitor: @unchecked Sendable {
 
         stateLock.lock()
         if let (totalRx, totalTx) = counters {
-            if let prev = prevNetBytes, prev.iface == targetIface {
+            if let prev = prevNetBytes, prev.iface == targetIface, now - prev.time < 12 {
                 let dt = now - prev.time
                 if dt > 0.1 {
                     let dRx = totalRx >= prev.rx ? Double(totalRx - prev.rx) : 0
@@ -232,9 +239,9 @@ final class SystemMonitor: @unchecked Sendable {
                 prevNetBytes = (targetIface, totalRx, totalTx, now)
                 lastNetSpeed = (targetIface, 0.0, 0.0)
             }
-        } else if let last = lastNetSpeed, last.iface == targetIface {
-            downSpeed = last.down
-            upSpeed = last.up
+        } else {
+            prevNetBytes = nil
+            lastNetSpeed = nil
         }
         stateLock.unlock()
 
@@ -589,7 +596,8 @@ final class SystemMonitor: @unchecked Sendable {
                     bindAddress: displayAddr,
                     isLoopbackOnly: acc.isLoopbackOnly,
                     requiresSudo: false,
-                    icon: meta?.icon
+                    icon: meta?.icon,
+                    processStart: Self.processStart(key.pid)
                 )
             )
         }
@@ -677,7 +685,16 @@ final class SystemMonitor: @unchecked Sendable {
         }
     }
 
-    func terminateProcess(pid: Int32, force: Bool) -> TerminatePortResult {
+    private static func processStart(_ pid: Int32) -> UInt64? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+    }
+
+    func terminateProcess(_ item: ListeningPortItem, force: Bool) -> TerminatePortResult {
+        guard let pid = item.pid, let start = item.processStart, item.uid == getuid(),
+              Self.processStart(pid) == start else { return .failed("进程身份已变化") }
         if pid <= 1 || pid == ProcessInfo.processInfo.processIdentifier {
             return .protectedProcess
         }

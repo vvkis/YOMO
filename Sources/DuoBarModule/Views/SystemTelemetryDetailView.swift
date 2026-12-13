@@ -79,7 +79,7 @@ struct SystemTelemetryDetailView: View {
 
                     HStack(spacing: 8) {
                         LegendDot(color: Color.accentColor, text: String(format: "App %.1fG", store.memory.activeGB))
-                        LegendDot(color: Color.orange, text: String(format: "联动 %.1fG", store.memory.wiredGB))
+                        LegendDot(color: Color.orange, text: String(format: "联动内存 %.1fG", store.memory.wiredGB))
                         LegendDot(color: Color.purple, text: String(format: "压缩 %.1fG", store.memory.compressedGB))
                     }
                     .font(.system(size: 9.5))
@@ -212,9 +212,9 @@ struct SystemTelemetryDetailView: View {
 
         if let feedback = store.portActionFeedback {
             HStack(spacing: 5) {
-                Image(systemName: "checkmark.circle.fill")
+                Image(systemName: "info.circle.fill")
                     .font(.system(size: 10))
-                    .foregroundStyle(.green)
+                    .foregroundStyle(.secondary)
                 Text(feedback)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.primary.opacity(0.88))
@@ -244,14 +244,14 @@ struct SystemTelemetryDetailView: View {
         } else if let exactPort = store.parsedSearchedPort, ports.isEmpty {
             VStack(spacing: 6) {
                 HStack(spacing: 5) {
-                    Image(systemName: "checkmark.circle.fill")
+                    Image(systemName: "info.circle.fill")
                         .font(.system(size: 13))
                         .foregroundStyle(.green)
-                    Text("端口 :\(exactPort) 当前空闲")
+                    Text("端口 :\(exactPort) 未发现监听")
                         .font(.system(size: 12, weight: .semibold))
                         .monospacedDigit()
                 }
-                Text("未检测到本机 TCP 进程监听此端口，可直接使用")
+                Text("仅检查 TCP 监听，部分进程可能因权限不可见")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                 Button {
@@ -280,10 +280,10 @@ struct SystemTelemetryDetailView: View {
         } else {
             if let exactPort = store.parsedSearchedPort, !ports.contains(where: { $0.port == exactPort }) {
                 HStack(spacing: 4) {
-                    Image(systemName: "checkmark.circle.fill")
+                    Image(systemName: "info.circle.fill")
                         .font(.system(size: 10))
                         .foregroundStyle(.green)
-                    Text("端口 :\(exactPort) 当前空闲 · 以下为相关匹配")
+                    Text("端口 :\(exactPort) 未发现监听 · 以下为相关匹配")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
@@ -296,12 +296,9 @@ struct SystemTelemetryDetailView: View {
                         ListeningPortRow(
                             item: item,
                             isArmed: store.pendingKillPortID == item.id,
-                            isForceKill: item.pid.map { store.forceKillEligiblePIDs.contains($0) } ?? false,
+                            isForceKill: store.forceKillEligibleIDs.contains(item.id),
                             onKillOrConfirm: {
                                 store.requestOrConfirmKill(item)
-                            },
-                            onCopySudoKill: {
-                                store.copySudoCommand(item.sudoKillCommand, label: "已复制 :\(item.port) 的 sudo 终止命令")
                             },
                             onCopySudoInspect: {
                                 store.copySudoCommand(item.sudoInspectCommand, label: "已复制 :\(item.port) 的 sudo 查看命令")
@@ -318,7 +315,7 @@ struct SystemTelemetryDetailView: View {
                     .foregroundStyle(.tertiary)
                     .monospacedDigit()
                 Spacer()
-                Text("root 进程支持一键复制 sudo 命令")
+                Text("身份不明或其他用户的进程仅支持查看")
                     .font(.system(size: 9.5))
                     .foregroundStyle(.tertiary)
             }
@@ -361,6 +358,7 @@ private struct ProcessStatRow: View {
             Spacer(minLength: 4)
 
             Text(mode == .cpu ? item.formattedCPU : item.formattedMemory)
+                .help(mode == .cpu ? "单个核心满载为 100%，多线程进程可超过 100%" : "进程内存占用")
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(metricColor)
                 .monospacedDigit()
@@ -387,7 +385,6 @@ private struct ListeningPortRow: View {
     let isArmed: Bool
     let isForceKill: Bool
     let onKillOrConfirm: () -> Void
-    let onCopySudoKill: () -> Void
     let onCopySudoInspect: () -> Void
 
     @StateObject private var hover = HoverTracker()
@@ -415,7 +412,7 @@ private struct ListeningPortRow: View {
                             .resizable()
                             .interpolation(.high)
                             .frame(width: 13, height: 13)
-                    } else if item.requiresSudo {
+                    } else if item.requiresSudo || item.processStart == nil {
                         Image(systemName: "lock.shield.fill")
                             .font(.system(size: 10))
                             .foregroundStyle(.orange)
@@ -446,7 +443,7 @@ private struct ListeningPortRow: View {
             Spacer(minLength: 2)
 
             // Right Action: Copy sudo commands for root processes, or 2-step Kill for user processes
-            if item.requiresSudo {
+            if item.requiresSudo || item.processStart == nil {
                 HStack(spacing: 4) {
                     Button(action: onCopySudoInspect) {
                         Image(systemName: "doc.text.magnifyingglass")
@@ -458,16 +455,6 @@ private struct ListeningPortRow: View {
                     .buttonStyle(.plain)
                     .help("复制查看命令：\(item.sudoInspectCommand)")
 
-                    Button(action: onCopySudoKill) {
-                        Text("复制 sudo")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.orange)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3.5)
-                            .background(Capsule().fill(Color.orange.opacity(0.16)))
-                    }
-                    .buttonStyle(.plain)
-                    .help("复制终止命令：\(item.sudoKillCommand)")
                 }
             } else if item.isSelfProcess {
                 Text("本应用")
@@ -499,13 +486,13 @@ private struct ListeningPortRow: View {
     }
 
     private var portBadgeForeground: Color {
-        if item.requiresSudo { return .orange }
+        if item.requiresSudo || item.processStart == nil { return .orange }
         if !item.isLoopbackOnly { return Color.accentColor }
         return .primary
     }
 
     private var portBadgeBackground: Color {
-        if item.requiresSudo { return Color.orange.opacity(0.15) }
+        if item.requiresSudo || item.processStart == nil { return Color.orange.opacity(0.15) }
         if !item.isLoopbackOnly { return Color.accentColor.opacity(0.15) }
         return Color.primary.opacity(0.08)
     }

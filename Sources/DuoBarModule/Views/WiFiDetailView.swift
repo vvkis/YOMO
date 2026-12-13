@@ -15,6 +15,7 @@ struct WiFiDetailView: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .labelsHidden()
+                .disabled(store.isChangingWiFiPower || store.wifi.connectingSSID != nil)
             }
 
             if !store.wifi.isPoweredOn {
@@ -279,14 +280,11 @@ struct WiFiDetailView: View {
                 .padding(.vertical, 5)
                 .glassBentoCard(cornerRadius: 14)
 
-                if let err = store.wifi.lastError {
-                    Text(err)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.red)
-                        .padding(.horizontal, 4)
-                }
             }
 
+            if let err = store.wifi.lastError ?? store.wifi.scanError {
+                Text(err).font(.system(size: 11)).foregroundStyle(.red).padding(.horizontal, 4)
+            }
             HStack {
                 Spacer()
                 Button("Wi-Fi 设置…") {

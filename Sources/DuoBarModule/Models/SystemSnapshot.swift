@@ -48,9 +48,11 @@ public struct ListeningPortItem: Identifiable, @unchecked Sendable {
         bindAddress: String,
         isLoopbackOnly: Bool,
         requiresSudo: Bool,
-        icon: NSImage?
+        icon: NSImage?,
+        processStart: UInt64? = nil
     ) {
-        self.id = "\(port)-\(pid.map(String.init) ?? "uid\(uid)")"
+        self.processStart = processStart
+        self.id = "\(uid)-\(port)-\(pid ?? 0)-\(processStart ?? 0)-\(bindAddress)"
         self.port = port
         self.pid = pid
         self.uid = uid
@@ -60,6 +62,8 @@ public struct ListeningPortItem: Identifiable, @unchecked Sendable {
         self.requiresSudo = requiresSudo
         self.icon = icon
     }
+
+    public let processStart: UInt64?
 
     public var isSelfProcess: Bool {
         pid == ProcessInfo.processInfo.processIdentifier
@@ -73,12 +77,7 @@ public struct ListeningPortItem: Identifiable, @unchecked Sendable {
         "sudo lsof -nP -iTCP:\(port) -sTCP:LISTEN"
     }
 
-    public var sudoKillCommand: String {
-        if let pid {
-            return "sudo kill -15 \(pid)"
-        }
-        return "sudo lsof -t -iTCP:\(port) -sTCP:LISTEN | xargs sudo kill -15"
-    }
+
 }
 
 public struct ProcessStatItem: Identifiable, @unchecked Sendable {
@@ -109,7 +108,7 @@ public struct ProcessStatItem: Identifiable, @unchecked Sendable {
     }
 }
 
-public struct CPUStats: Sendable {
+public struct CPUStats: Equatable, Sendable {
     public var totalUsage: Double = 0
     public var userUsage: Double = 0
     public var systemUsage: Double = 0
@@ -130,7 +129,7 @@ public struct CPUStats: Sendable {
     }
 }
 
-public struct MemoryStats: Sendable {
+public struct MemoryStats: Equatable, Sendable {
     public var usagePercent: Double = 0
     public var usedGB: Double = 0
     public var totalGB: Double = 0
@@ -164,7 +163,7 @@ public struct MemoryStats: Sendable {
     }
 }
 
-public struct DiskStats: Sendable {
+public struct DiskStats: Equatable, Sendable {
     public var usagePercent: Double = 0
     public var usedGB: Double = 0
     public var totalGB: Double = 0
@@ -183,7 +182,7 @@ public struct DiskStats: Sendable {
     }
 }
 
-public struct NetworkStats: Sendable {
+public struct NetworkStats: Equatable, Sendable {
     public var uploadBytesPerSec: Double = 0
     public var downloadBytesPerSec: Double = 0
     public var localIP: String = "--"
@@ -217,21 +216,23 @@ public struct NetworkStats: Sendable {
     }
 }
 
-public struct BatteryStats: Sendable {
-    public var hasBattery: Bool = true
-    public var percentage: Int = 100
+public struct BatteryStats: Equatable, Sendable {
+    public var hasBattery: Bool = false
+    public var percentage: Int = 0
+    public var percentageText: String { hasBattery ? "\(percentage)%" : "—" }
     public var isCharging: Bool = false
     public var isCharged: Bool = false
     public var isPluggedIn: Bool = false
     public var isLowPowerMode: Bool = false
     public var timeRemainingText: String = "计算中…"
-    public var healthPercent: Int = 100
-    public var cycleCount: Int = 0
+    public var healthPercent: Int?
+    public var cycleCount: Int?
     public var systemLoadWatts: Double? = nil
     public var systemPowerInWatts: Double? = nil
     public var adapterRatedWatts: Int? = nil
 
     public var powerSourceLabel: String {
+        guard hasBattery else { return "无内置电池读数" }
         if let watts = adapterRatedWatts, isPluggedIn {
             return isCharging ? "\(watts)W 适配器（充电中）" : "\(watts)W 适配器"
         }
@@ -284,7 +285,7 @@ public struct WiFiNetworkItem: Identifiable, Hashable, Sendable {
     }
 }
 
-public struct WiFiState: Sendable {
+public struct WiFiState: Equatable, Sendable {
     public var interfaceName: String = ""
     public var isPoweredOn: Bool = true
     public var currentSSID: String? = nil
@@ -296,12 +297,13 @@ public struct WiFiState: Sendable {
     public var nearbyNetworks: [WiFiNetworkItem] = []
     public var isScanning: Bool = false
     public var connectingSSID: String? = nil
+    public var scanError: String?
     public var lastError: String? = nil
     public var locationAuthorized: Bool = false
 
     public var signalBars: Int {
         guard isPoweredOn && isConnected else { return 0 }
-        if rssi == 0 { return 3 }
+        if rssi == 0 { return 0 }
         if rssi >= -60 { return 3 }
         if rssi >= -75 { return 2 }
         return 1

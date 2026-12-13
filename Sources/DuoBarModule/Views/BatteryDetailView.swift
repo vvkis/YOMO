@@ -31,7 +31,7 @@ struct BatteryDetailView: View {
                                 .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(.green)
                         }
-                        Text("\(store.battery.percentage)%")
+                        Text(store.battery.percentageText)
                             .font(.system(size: 14, weight: .bold))
                             .monospacedDigit()
                     }
@@ -67,7 +67,7 @@ struct BatteryDetailView: View {
                         Text("电池健康度")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
-                        Text("\(store.battery.healthPercent)%")
+                        Text(store.battery.healthPercent.map { "\($0)%" } ?? "—")
                             .font(.system(size: 15, weight: .bold))
                             .monospacedDigit()
                     }
@@ -80,7 +80,7 @@ struct BatteryDetailView: View {
                         Text("循环次数")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
-                        Text("\(store.battery.cycleCount) 次")
+                        Text(store.battery.cycleCount.map { "\($0) 次" } ?? "—")
                             .font(.system(size: 15, weight: .bold))
                             .monospacedDigit()
                     }
@@ -116,9 +116,9 @@ struct BatteryDetailView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("低电量模式")
+                        Text(store.battery.isPluggedIn ? "低电量模式 · 接电时" : "低电量模式 · 电池供电时")
                             .font(.system(size: 12.5, weight: .semibold))
-                        Text(store.battery.isLowPowerMode ? "已开启 · 降低后台能耗" : "已关闭")
+                        Text(store.powerError ?? (store.battery.isLowPowerMode ? "已开启" : "已关闭"))
                             .font(.system(size: 11))
                             .foregroundStyle(store.battery.isLowPowerMode ? Color.orange : Color.secondary)
                     }

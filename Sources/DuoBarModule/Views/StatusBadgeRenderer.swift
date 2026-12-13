@@ -70,22 +70,7 @@ public enum StatusBadgeRenderer {
         let fg: NSColor = isDarkMenuBar ? .white : NSColor(white: 0.08, alpha: 1.0)
         let trackColor = fg.withAlphaComponent(isDarkMenuBar ? 0.28 : 0.22)
 
-        let batColor: NSColor = {
-            guard semanticColor else { return fg }
-            if battery.isLowPowerMode {
-                return .systemOrange
-            }
-            if battery.showsChargingIndicator {
-                return .systemGreen
-            }
-            if battery.percentage <= 20 {
-                return .systemRed
-            }
-            if battery.percentage <= 35 {
-                return .systemOrange
-            }
-            return .systemGreen
-        }()
+        let batColor: NSColor = semanticColor && battery.hasBattery ? NSColor(battery.ringColor) : fg
 
         let topPct = memory.usagePercent
         let memoryTextColor: NSColor = {
@@ -209,7 +194,7 @@ public enum StatusBadgeRenderer {
                     let topAttr = capsuleTopAttr!
                     let botAttr = capsuleBotAttr!
 
-                    if showBatteryPercentInRing {
+                    if showBatteryPercentInRing && battery.hasBattery {
                         let center = CGPoint(x: ringCenterX, y: 11.1)
                         let pctTextColor: NSColor = (semanticColor && battery.percentage <= 20 && !battery.showsChargingIndicator)
                             ? .systemRed
