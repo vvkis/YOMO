@@ -9,7 +9,19 @@ struct SettingsDetailView: View {
     let onBack: () -> Void
     let onOpenConsole: () -> Void
 
+    @Environment(\.popoverHeight) private var panelHeight
+
     var body: some View {
+        let available = max(100, panelHeight - 12)
+        ViewThatFits(in: .vertical) {
+            settings.fixedSize(horizontal: false, vertical: true)
+            ScrollView { settings }.frame(height: available)
+        }
+        .frame(maxHeight: available, alignment: .top)
+        .onAppear { store.refreshLaunchAtLoginState() }
+    }
+
+    private var settings: some View {
         VStack(alignment: .leading, spacing: 11) {
             SubpageHeader(title: "外观与样式", onBack: onBack)
 
@@ -18,9 +30,8 @@ struct SettingsDetailView: View {
                 Text("玻璃外观")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 2)
 
-                Picker("", selection: Binding(
+                Picker("玻璃外观", selection: Binding(
                     get: { moduleSettings.glassAppearance },
                     set: { moduleSettings.glassAppearance = $0 }
                 )) {
@@ -31,7 +42,8 @@ struct SettingsDetailView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
             }
-            .padding(10)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .glassBentoCard(cornerRadius: 15)
 
             // Icon Style Picker
@@ -39,62 +51,25 @@ struct SettingsDetailView: View {
                 Text("菜单栏图标样式")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 2)
 
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 2)
+                LazyVGrid(columns: columns, spacing: 8) {
                     ForEach(BadgeStyle.allCases) { style in
-                        let selected = (prefs.badgeStyle == style)
-                        Button {
-                            prefs.badgeStyle = style
-                        } label: {
-                            HStack(spacing: 4) {
-                                BadgePreview(store: store, style: style)
-                                Text(String(style.title.dropFirst(3))).lineLimit(1).minimumScaleFactor(0.75)
-                            }
-                                .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        .fill(selected ? Color.accentColor : Color.primary.opacity(0.08))
-                                )
-                                .foregroundStyle(selected ? .white : .primary)
-                        }
-                        .buttonStyle(.plain)
+                        styleButton(style)
                     }
                 }
             }
-            .padding(10)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .glassBentoCard(cornerRadius: 15)
 
             // Switches & Refresh
-            VStack(spacing: 9) {
-                Toggle(isOn: $prefs.semanticColor) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("图标语义配色")
-                            .font(.system(size: 12, weight: .medium))
-                        Text("关闭后使用自适应纯单色模板")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .toggleStyle(.switch)
-                .controlSize(.small)
+            VStack(alignment: .leading, spacing: 9) {
+                switchRow("图标语义配色", detail: "用颜色提示电量和内存压力", isOn: $prefs.semanticColor)
 
                 if prefs.badgeStyle == .capsule {
                     Divider().opacity(0.45)
-
-                    Toggle(isOn: $prefs.showBatteryPercentInRing) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("电量环顶部显示百分比")
-                                .font(.system(size: 12, weight: .medium))
-                            Text("断开圆环顶部缺口嵌入实时电量数字")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
+                    switchRow("电量环显示百分比", detail: "关闭后显示完整圆环", isOn: $prefs.showBatteryPercentInRing)
                 }
 
                 Divider().opacity(0.45)
@@ -103,27 +78,22 @@ struct SettingsDetailView: View {
                     Text("刷新频率")
                         .font(.system(size: 12, weight: .medium))
                     Spacer()
-                    Picker("", selection: $prefs.refreshInterval) {
+                    Picker("刷新频率", selection: $prefs.refreshInterval) {
                         Text("1 秒").tag(1.0)
                         Text("2 秒").tag(2.0)
                         Text("3 秒").tag(3.0)
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 136)
                     .labelsHidden()
+                    .fixedSize()
                 }
 
                 Divider().opacity(0.45)
 
-                Toggle(isOn: Binding(
+                switchRow("开机自动启动", detail: store.loginError, isOn: Binding(
                     get: { store.launchAtLogin },
                     set: { store.setLaunchAtLogin($0) }
-                )) {
-                    Text(store.loginError ?? "开机自动启动")
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .toggleStyle(.switch)
-                .controlSize(.small)
+                ))
 
                 Divider().opacity(0.45)
 
@@ -167,13 +137,62 @@ struct SettingsDetailView: View {
                     }
                 }
             }
-            .padding(10)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .glassBentoCard(cornerRadius: 15)
         }
         .padding(14)
-        .onAppear {
-            store.refreshLaunchAtLoginState()
+    }
+
+    private func switchRow(_ title: String, detail: String? = nil, isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 12, weight: .medium))
+                if let detail {
+                    Text(detail)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Toggle(title, isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .fixedSize()
         }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func styleButton(_ style: BadgeStyle) -> some View {
+        let selected = prefs.badgeStyle == style
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        return Button {
+            prefs.badgeStyle = style
+        } label: {
+            VStack(spacing: 4) {
+                BadgePreview(store: store, style: style)
+                Text(style.label)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .background(shape.fill(selected ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.045)))
+            .overlay(shape.strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.08), lineWidth: selected ? 1.5 : 0.5))
+            .overlay(alignment: .topTrailing) {
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(7)
+                        .accessibilityHidden(true)
+                }
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var popoverUpdateSubtitle: String {
@@ -214,9 +233,8 @@ struct BadgePreview: View {
             isDarkMenuBar: colorScheme == .dark
         )
         Image(nsImage: image)
-            .resizable().scaledToFit().frame(width: 49, height: 21)
-            .padding(.horizontal, 3)
-            .background(.background, in: RoundedRectangle(cornerRadius: 5))
+            .renderingMode(.original)
+            .frame(width: 64, height: 24)
             .accessibilityHidden(true)
     }
 }

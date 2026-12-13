@@ -11,12 +11,14 @@ public enum BadgeStyle: String, CaseIterable, Identifiable {
 
     public var id: String { rawValue }
 
-    public var title: String {
+    public var title: String { "\(rawValue). \(label)" }
+
+    var label: String {
         switch self {
-        case .capsule: return "D. 圆环 + 微胶囊"
-        case .dualRing: return "A. 双环 + 内存"
-        case .triArc: return "B. 三段环 + Wi-Fi"
-        case .splitArc: return "C. 左右弧 + Wi-Fi"
+        case .capsule: return "圆环 + 微胶囊"
+        case .dualRing: return "双环 + 内存"
+        case .triArc: return "三段环 + Wi-Fi"
+        case .splitArc: return "左右弧 + Wi-Fi"
         }
     }
 }
