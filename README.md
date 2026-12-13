@@ -110,7 +110,7 @@ YOMO 将电量、Wi-Fi 信号、CPU/内存占用与实时网速压缩进单个�
     <td width="62%" valign="top">
       <p><b>核心能力</b></p>
       <ul>
-        <li><b>AirPods 真实分体电量</b>：原生毫秒级（&lt; 0.5ms）读取左耳 / 右耳 / 充电盒真实电量，零子进程。</li>
+        <li><b>AirPods 分体电量</b> 连接后显示系统提供的左耳、右耳和充电盒电量，断开后隐藏读数。</li>
         <li><b>蓝牙设备一键连断</b>：直接在浮窗内连接或断开已配对蓝牙耳机/外设，无需钻进系统设置。</li>
         <li><b>CoreAudio 输出/输入秒切</b>：独立切换默认音频输出与麦克风输入设备，不篡改系统提示音设备；自带原生触感胶囊音量滑动条与一键静音。</li>
         <li><b>防蓝牙通话降质</b>：会议软件调用 AirPods 麦克风触发 HFP 协议导致音乐变糊？一键锁定「MacBook 内建麦克风」，瞬间恢复高保真立体声。</li>
@@ -296,7 +296,7 @@ YOMO 将电量、Wi-Fi 信号、CPU/内存占用与实时网速压缩进单个�
 
 ### 方式一：直接下载 Release 安装包（推荐）
 
-1. 从 [Releases 页面](https://github.com/vvkis/YOMO/releases) 获取已发布的 DMG，或在本地按下方说明构建 **YOMO-v1.7.2.dmg**。
+1. 从 [Releases 页面](https://github.com/vvkis/YOMO/releases) 获取已发布的 DMG，或在本地按下方说明构建 **YOMO-v1.7.3.dmg**。
 2. 双击打开 `.dmg`，将 **`YOMO.app`** 拖入 **`Applications`（应用程序）** 文件夹。
 3. 打开 **YOMO**，在浮窗底部点击 **「外观与样式」→ 开启「开机自动启动」**，即可随系统静默常驻。
 
@@ -330,7 +330,7 @@ open dist/YOMO.app
 
 # 3.（可选）一键生成 DMG 安装包 + 干净源码 ZIP + SHA256 校验文件
 ./scripts/build-release.sh
-# 产物输出至 dist/YOMO-v1.7.2.dmg、dist/YOMO-v1.7.2-source.zip、dist/SHA256SUMS.txt
+# 产物输出至 dist/YOMO-v1.7.3.dmg、dist/YOMO-v1.7.3-source.zip、dist/SHA256SUMS.txt
 ```
 
 ### 首次运行权限说明

@@ -110,7 +110,7 @@ Every extension module can be enabled or disabled independently in **Hub Console
     <td width="62%" valign="top">
       <p><b>Highlights</b></p>
       <ul>
-        <li><b>True Split AirPods Battery</b>: Reads Left, Right, and Case battery percentages natively in &lt; 0.5 ms with zero subprocesses.</li>
+        <li><b>AirPods battery levels</b> show the left earbud, right earbud, and case percentages reported by macOS while connected. Readings are hidden after disconnection.</li>
         <li><b>One-Click Bluetooth Connect/Disconnect</b>: Pair-toggle headphones and peripherals right from the floating panel.</li>
         <li><b>Instant CoreAudio Routing</b>: Switch default output and input devices independently (without altering system alert sounds), paired with a tactile capsule volume scrubber and mute button.</li>
         <li><b>Prevent Call Quality Drop (Anti-HFP)</b>: When a call app switches AirPods to the low-bitrate HFP microphone profile, switch input back to the Built-in Mac Microphone in one tap to restore full stereo audio quality.</li>
@@ -296,7 +296,7 @@ Every extension module can be enabled or disabled independently in **Hub Console
 
 ### Option 1: Download Release DMG (Recommended)
 
-1. Download a published DMG from [Releases](https://github.com/vvkis/YOMO/releases) or build **YOMO-v1.7.2.dmg** locally using the steps below.
+1. Download a published DMG from [Releases](https://github.com/vvkis/YOMO/releases) or build **YOMO-v1.7.3.dmg** locally using the steps below.
 2. Open the `.dmg` and drag **`YOMO.app`** into **`Applications`**.
 3. Launch **YOMO**, open **Appearance & Style**, and enable **Launch at Login**.
 
@@ -330,7 +330,7 @@ open dist/YOMO.app
 
 # 3. (Optional) Build Release DMG + clean source ZIP + SHA256 checksums
 ./scripts/build-release.sh
-# Outputs: dist/YOMO-v1.7.2.dmg, dist/YOMO-v1.7.2-source.zip, dist/SHA256SUMS.txt
+# Outputs: dist/YOMO-v1.7.3.dmg, dist/YOMO-v1.7.3-source.zip, dist/SHA256SUMS.txt
 ```
 
 ### Permissions
