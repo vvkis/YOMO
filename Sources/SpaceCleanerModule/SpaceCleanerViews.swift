@@ -263,6 +263,7 @@ public struct SpaceCleanerPopoverView: View {
         }
         .padding(14)
         .onAppear {
+            store.setScanView("panel", visible: store.consoleTab == .cleanup)
             store.refreshVolumeSummary()
             if store.consoleTab == .startup {
                 if !store.hasScannedStartupItems && !store.isScanningStartupItems {
@@ -272,7 +273,9 @@ public struct SpaceCleanerPopoverView: View {
                 store.startScan()
             }
         }
+        .onDisappear { store.setScanView("panel", visible: false) }
         .onChange(of: store.consoleTab) { _, newTab in
+            store.setScanView("panel", visible: newTab == .cleanup)
             if newTab == .startup && !store.hasScannedStartupItems && !store.isScanningStartupItems {
                 store.refreshStartupItems()
             } else if newTab == .cleanup && !store.hasScanned && !store.isScanning && !store.isCleaning {
@@ -1010,11 +1013,13 @@ public struct SpaceCleanerConsoleView: View {
             }
         }
         .onAppear {
+            store.setScanView("console", visible: true)
             store.refreshVolumeSummary()
             if !store.hasScanned && !store.isScanning && !store.isCleaning {
                 store.startScan()
             }
         }
+        .onDisappear { store.setScanView("console", visible: false) }
     }
 
     private var consoleHeadline: String {

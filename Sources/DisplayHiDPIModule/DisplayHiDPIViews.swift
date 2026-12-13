@@ -19,7 +19,7 @@ public struct DisplayHiDPIPopoverView: View {
                     Button {
                         store.revertLastMode()
                     } label: {
-                        Text("恢复上一档")
+                        Text("恢复上一档").help(store.revertLabel)
                             .font(.system(size: 10.5, weight: .medium))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3.5)
@@ -96,7 +96,7 @@ public struct DisplayHiDPIPopoverView: View {
                                     Button {
                                         store.applyMode(hzMode, for: display.id)
                                     } label: {
-                                        Text("\(hzMode.refreshRate)Hz")
+                                        Text(hzMode.rateLabel)
                                             .font(.system(size: 10, weight: hzMode.isCurrent ? .bold : .medium))
                                             .monospacedDigit()
                                             .lineLimit(1)
@@ -130,23 +130,6 @@ public struct DisplayHiDPIPopoverView: View {
 
                 // 4. BetterDisplay-style Resolution List Card
                 VStack(alignment: .leading, spacing: 4) {
-                    if let defMode = display.defaultNativeMode {
-                        Text("默认及原生模式")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.top, 2)
-
-                        DisplayModeRow(mode: defMode, showStarForDefault: true) {
-                            store.applyMode(defMode, for: display.id)
-                        }
-
-                        Divider()
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .opacity(0.45)
-                    }
-
                     HStack {
                         Text(store.modeFilter == .hiDPIOnly ? "HiDPI 高清模式" : "全部模式（HiDPI 与普通）")
                             .font(.system(size: 10, weight: .semibold))
@@ -160,10 +143,14 @@ public struct DisplayHiDPIPopoverView: View {
                     .padding(.horizontal, 6)
 
                     let modes = display.filteredModes(filter: store.modeFilter, includeOtherAspects: store.showOtherAspects)
+                    if modes.isEmpty && store.modeFilter == .hiDPIOnly {
+                        Text("此屏幕没有可用的高清档位").font(.caption).foregroundStyle(.secondary)
+                        Button("显示普通模式") { store.modeFilter = .all }
+                    }
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(spacing: 1.5) {
                             ForEach(modes) { mode in
-                                DisplayModeRow(mode: mode, showStarForDefault: false) {
+                                DisplayModeRow(mode: mode, showStarForDefault: display.defaultNativeMode?.id == mode.id) {
                                     store.applyMode(mode, for: display.id)
                                 }
                             }
@@ -252,6 +239,7 @@ private struct DisplayModeRow: View {
 
                 Spacer(minLength: 4)
 
+                if showStarForDefault || mode.isDefault { Text("默认").font(.caption2).foregroundStyle(.secondary) }
                 // HiDPI Sparkle badge (exact BetterDisplay semantics)
                 if mode.isHiDPI {
                     Image(systemName: "sparkles")
@@ -267,10 +255,10 @@ private struct DisplayModeRow: View {
                 // Compact Aspect + Refresh pills
                 HStack(spacing: 3) {
                     if !mode.aspectRatioLabel.isEmpty {
-                        MetaPill(text: mode.aspectRatioLabel)
+                        MetaPill(text: mode.aspectRatioLabel.count > 5 ? "面板比例" : mode.aspectRatioLabel).help(mode.aspectRatioLabel)
                     }
                     if mode.refreshRate > 0 {
-                        MetaPill(text: "\(mode.refreshRate)Hz")
+                        MetaPill(text: mode.rateLabel)
                     }
                 }
             }
@@ -314,133 +302,140 @@ public struct DisplayHiDPIConsoleView: View {
             subtitle: "通过 macOS 原生显示引擎（MonitorPanel）枚举全部 HiDPI、普通档位与高刷刷新率，免重启即刻切换。",
             trailing: {
                 HStack(spacing: 8) {
-                    Text("在菜单栏显示")
+                    Text("启用显示器模块")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                     ConsoleSwitch(isOn: $moduleSettings.hidpiEnabled)
                 }
             }
         ) {
-            if let msg = store.statusMessage {
-                ConsoleBanner(icon: "info.circle.fill", tint: ConsoleTheme.accent, title: msg) {
-                    if store.canRevert {
-                        ConsoleActionButton("恢复上一分辨率") {
-                            store.revertLastMode()
+            if !moduleSettings.hidpiEnabled {
+                Text("模块已停用，开启后可查看设备").foregroundStyle(.secondary).padding()
+            } else {
+                if let msg = store.statusMessage {
+                    ConsoleBanner(icon: "info.circle.fill", tint: ConsoleTheme.accent, title: msg) {
+                        if store.canRevert {
+                            ConsoleActionButton(store.revertLabel) {
+                                store.revertLastMode()
+                            }
                         }
                     }
                 }
-            }
 
-            ForEach(store.displays) { display in
-                ConsoleCard {
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(ConsoleTheme.accent.opacity(0.13))
-                                    .frame(width: 36, height: 36)
-                                Image(systemName: display.isBuiltin ? "laptopcomputer" : "display")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(ConsoleTheme.accent)
-                            }
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(display.name)
-                                        .font(.system(size: 14, weight: .semibold))
-                                    if display.isMain {
-                                        Text("主显示器")
-                                            .font(.system(size: 10.5, weight: .medium))
-                                            .foregroundStyle(ConsoleTheme.accent)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2)
-                                            .background(Capsule().fill(ConsoleTheme.accent.opacity(0.12)))
-                                    }
+                ForEach(store.displays) { display in
+                    ConsoleCard {
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill(ConsoleTheme.accent.opacity(0.13))
+                                        .frame(width: 36, height: 36)
+                                    Image(systemName: display.isBuiltin ? "laptopcomputer" : "display")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(ConsoleTheme.accent)
                                 }
-                                Text("当前 \(display.currentSummary) · \(display.panelSubtitle) · Vendor 0x\(display.vendorHex) / Product 0x\(display.productHex)")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
 
-                            Spacer()
-
-                            ConsoleActionButton("刷新") {
-                                store.refreshDisplays()
-                            }
-                        }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 14)
-
-                        ConsoleRowDivider()
-
-                        HStack(spacing: 12) {
-                            Picker("", selection: $store.modeFilter) {
-                                ForEach(DisplayModeFilter.allCases) { f in
-                                    Text(f.rawValue).tag(f)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                            .frame(width: 210)
-
-                            if display.refreshRateModes.count > 1 {
-                                HStack(spacing: 6) {
-                                    Text("刷新率")
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                    ForEach(display.refreshRateModes) { hzMode in
-                                        ConsoleActionButton(
-                                            "\(hzMode.refreshRate)Hz",
-                                            variant: hzMode.isCurrent ? .prominent : .standard
-                                        ) {
-                                            store.applyMode(hzMode, for: display.id)
-                                        }
-                                    }
-                                }
-                            }
-                            Spacer()
-                        }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 11)
-
-                        ConsoleRowDivider()
-
-                        let modes = display.filteredModes(filter: store.modeFilter, includeOtherAspects: store.showOtherAspects)
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 185), spacing: 8)], spacing: 8) {
-                            ForEach(modes) { mode in
-                                Button {
-                                    store.applyMode(mode, for: display.id)
-                                } label: {
+                                VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
-                                        Text(mode.resolutionText)
-                                            .font(.system(size: 12.5, weight: mode.isCurrent ? .semibold : .regular))
-                                            .monospacedDigit()
-                                        Spacer()
-                                        if mode.isHiDPI {
-                                            Image(systemName: "sparkles")
-                                                .font(.system(size: 10, weight: .semibold))
-                                        }
-                                        Text(mode.isHiDPI ? "HiDPI" : "普通")
-                                            .font(.system(size: 10.5, weight: .medium))
-                                        if mode.refreshRate > 0 {
-                                            Text("\(mode.refreshRate)Hz")
-                                                .font(.system(size: 10.5))
-                                                .opacity(0.82)
+                                        Text(display.name)
+                                            .font(.system(size: 14, weight: .semibold))
+                                        if display.isMain {
+                                            Text("主显示器")
+                                                .font(.system(size: 10.5, weight: .medium))
+                                                .foregroundStyle(ConsoleTheme.accent)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(Capsule().fill(ConsoleTheme.accent.opacity(0.12)))
                                         }
                                     }
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 8)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(mode.isCurrent ? ConsoleTheme.accent : Color.primary.opacity(0.05))
-                                    )
-                                    .foregroundStyle(mode.isCurrent ? .white : .primary)
+                                    Text("当前 \(display.currentSummary) · \(display.panelSubtitle) · Vendor 0x\(display.vendorHex) / Product 0x\(display.productHex)")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
                                 }
-                                .buttonStyle(.plain)
+
+                                Spacer()
+
+                                ConsoleActionButton("刷新") {
+                                    store.refreshDisplays()
+                                }
                             }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 14)
+
+                            ConsoleRowDivider()
+
+                            HStack(spacing: 12) {
+                                Picker("", selection: $store.modeFilter) {
+                                    ForEach(DisplayModeFilter.allCases) { f in
+                                        Text(f.rawValue).tag(f)
+                                    }
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .frame(width: 210)
+
+                                if display.refreshRateModes.count > 1 {
+                                    HStack(spacing: 6) {
+                                        Text("刷新率")
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                        ForEach(display.refreshRateModes) { hzMode in
+                                            ConsoleActionButton(
+                                                hzMode.rateLabel,
+                                                variant: hzMode.isCurrent ? .prominent : .standard
+                                            ) {
+                                                store.applyMode(hzMode, for: display.id)
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer()
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 11)
+
+                            ConsoleRowDivider()
+
+                            let modes = display.filteredModes(filter: store.modeFilter, includeOtherAspects: store.showOtherAspects)
+                            if modes.isEmpty && store.modeFilter == .hiDPIOnly {
+                                Button("没有可用的高清档位，显示普通模式") { store.modeFilter = .all }
+                            }
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 185), spacing: 8)], spacing: 8) {
+                                ForEach(modes) { mode in
+                                    Button {
+                                        store.applyMode(mode, for: display.id)
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Text(mode.resolutionText)
+                                                .font(.system(size: 12.5, weight: mode.isCurrent ? .semibold : .regular))
+                                                .monospacedDigit()
+                                            Spacer()
+                                            if mode.isHiDPI {
+                                                Image(systemName: "sparkles")
+                                                    .font(.system(size: 10, weight: .semibold))
+                                            }
+                                            Text(mode.isHiDPI ? "HiDPI" : "普通")
+                                                .font(.system(size: 10.5, weight: .medium))
+                                            if mode.refreshRate > 0 {
+                                                Text(mode.rateLabel)
+                                                    .font(.system(size: 10.5))
+                                                    .opacity(0.82)
+                                            }
+                                        }
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 8)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(mode.isCurrent ? ConsoleTheme.accent : Color.primary.opacity(0.05))
+                                        )
+                                        .foregroundStyle(mode.isCurrent ? .white : .primary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(16)
                         }
-                        .padding(16)
                     }
                 }
             }

@@ -5,7 +5,17 @@ struct WiFiDetailView: View {
     @ObservedObject var store: DuoBarStore
     let onBack: () -> Void
 
+    @Environment(\.popoverHeight) private var panelHeight
+
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            details.fixedSize(horizontal: false, vertical: true)
+            ScrollView { details }.frame(height: max(120, panelHeight - 16))
+        }
+        .frame(maxHeight: max(120, panelHeight - 16))
+    }
+
+    private var details: some View {
         VStack(alignment: .leading, spacing: 10) {
             SubpageHeader(title: "Wi-Fi", onBack: onBack) {
                 Toggle("", isOn: Binding(

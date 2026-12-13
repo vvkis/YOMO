@@ -169,7 +169,7 @@ public struct ConsoleRow<Trailing: View>: View {
                 }
             }
             Spacer(minLength: 10)
-            trailing()
+            trailing().environment(\.consoleSwitchTitle, title)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 13)
@@ -194,7 +194,18 @@ public struct ConsoleRowDivider: View {
 }
 
 /// WeChat-Input-style custom pill toggle switch (zero `@State` macro, emerald active track).
+private struct SwitchTitleKey: EnvironmentKey {
+    static let defaultValue = "开关"
+}
+private extension EnvironmentValues {
+    var consoleSwitchTitle: String {
+        get { self[SwitchTitleKey.self] }
+        set { self[SwitchTitleKey.self] = newValue }
+    }
+}
+
 public struct ConsoleSwitch: View {
+    @Environment(\.consoleSwitchTitle) private var title
     @Environment(\.colorScheme) private var colorScheme
     @Binding public var isOn: Bool
     public var disabled: Bool
@@ -226,6 +237,9 @@ public struct ConsoleSwitch: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(isOn ? "开启" : "关闭")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
         .opacity(disabled ? 0.45 : 1.0)
         .disabled(disabled)
     }

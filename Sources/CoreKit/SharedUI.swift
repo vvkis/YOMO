@@ -544,17 +544,20 @@ public struct CircularProgressRing: View {
 
 public struct TactileVolumeBar: View {
     @Environment(\.colorScheme) private var colorScheme
+    public let muteEnabled: Bool
     public let volume: Float
     public let isMuted: Bool
     public let onVolumeChange: (Float) -> Void
     public let onToggleMute: () -> Void
 
     public init(
+        muteEnabled: Bool = true,
         volume: Float,
         isMuted: Bool,
         onVolumeChange: @escaping (Float) -> Void,
         onToggleMute: @escaping () -> Void
     ) {
+        self.muteEnabled = muteEnabled
         self.volume = volume
         self.isMuted = isMuted
         self.onVolumeChange = onVolumeChange
@@ -607,10 +610,18 @@ public struct TactileVolumeBar: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .disabled(!muteEnabled)
+                .accessibilityLabel(isMuted ? "取消静音" : "静音")
             }
             .clipShape(Capsule())
         }
         .frame(height: 30)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("输出音量")
+        .accessibilityValue("\(Int(displayVal * 100))%")
+        .accessibilityAdjustableAction { direction in
+            onVolumeChange(min(1, max(0, volume + (direction == .increment ? 0.05 : -0.05))))
+        }
     }
 
     private var speakerIconName: String {
@@ -660,5 +671,16 @@ public enum DisplayPowerState {
             return CGDisplayIsAsleep(CGMainDisplayID()) != 0
         }
         return displays.prefix(Int(count)).allSatisfy { CGDisplayIsAsleep($0) != 0 }
+    }
+}
+
+private struct PopoverHeightKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 600
+}
+
+public extension EnvironmentValues {
+    var popoverHeight: CGFloat {
+        get { self[PopoverHeightKey.self] }
+        set { self[PopoverHeightKey.self] = newValue }
     }
 }

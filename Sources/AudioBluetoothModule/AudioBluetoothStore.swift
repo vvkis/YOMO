@@ -80,7 +80,10 @@ public final class AudioBluetoothStore: ObservableObject {
     @Published public var inputDevices: [AudioDeviceInfo] = []
     @Published public var bluetoothDevices: [BluetoothDeviceInfo] = []
     @Published public var bluetoothPoweredOn: Bool = true
-    @Published public var outputVolume: Float = 0.5
+    @Published public private(set) var hasVolume = false
+    @Published public private(set) var canSetVolume = false
+    @Published public private(set) var canSetMute = false
+    @Published public var outputVolume: Float = 0
     @Published public var isMuted: Bool = false
     @Published public var isRefreshingBluetooth: Bool = false
     @Published public var busyDeviceAddress: String? = nil
@@ -91,33 +94,23 @@ public final class AudioBluetoothStore: ObservableObject {
     private var pendingBluetoothRefresh: Bool = false
     private var lastBluetoothRefreshTime: TimeInterval = 0
     private var isUIActive: Bool = false
-    private var audioDirtyWhileHidden: Bool = false
-    private var volumeDirtyWhileHidden: Bool = false
-    private var bluetoothDirtyWhileHidden: Bool = false
-
-    public init() {
-        refreshAudioDevices()
-        refreshBluetoothDevices(force: true)
-        setupCoreAudioListeners()
-        setupBluetoothNotifications()
-    }
+    private var session = 0
+    public init() {}
 
     public func setUIActive(_ active: Bool) {
         guard isUIActive != active else { return }
         isUIActive = active
+        session &+= 1
         if active {
-            if audioDirtyWhileHidden {
-                audioDirtyWhileHidden = false
-                volumeDirtyWhileHidden = false
-                refreshAudioDevices()
-            } else if volumeDirtyWhileHidden {
-                volumeDirtyWhileHidden = false
-                syncVolumeFromHardware()
-            }
-            if bluetoothDirtyWhileHidden {
-                bluetoothDirtyWhileHidden = false
-                refreshBluetoothDevices(force: true)
-            }
+            setupCoreAudioListeners()
+            setupBluetoothNotifications()
+            refreshAudioDevices()
+            refreshBluetoothDevices(force: true)
+        } else {
+            listenerHub = nil
+            btNotificationHub = nil
+            pendingBluetoothRefresh = false
+            isRefreshingBluetooth = false
         }
     }
 
@@ -126,23 +119,13 @@ public final class AudioBluetoothStore: ObservableObject {
             onRouteChanged: { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    if self.isUIActive {
-                        self.refreshAudioDevices()
-                    } else {
-                        self.audioDirtyWhileHidden = true
-                        let defaultOut = self.getDefaultAudioDevice(scope: kAudioHardwarePropertyDefaultOutputDevice)
-                        self.listenerHub?.observeOutputDevice(defaultOut)
-                    }
+                    if self.isUIActive { self.refreshAudioDevices() }
                 }
             },
             onVolumeChanged: { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    if self.isUIActive {
-                        self.syncVolumeFromHardware()
-                    } else {
-                        self.volumeDirtyWhileHidden = true
-                    }
+                    if self.isUIActive { self.syncVolumeFromHardware() }
                 }
             }
         )
@@ -158,9 +141,6 @@ public final class AudioBluetoothStore: ObservableObject {
                 if self.isUIActive {
                     self.refreshAudioDevices()
                     self.refreshBluetoothDevices(force: true)
-                } else {
-                    self.audioDirtyWhileHidden = true
-                    self.bluetoothDirtyWhileHidden = true
                 }
             }
         }
@@ -168,15 +148,21 @@ public final class AudioBluetoothStore: ObservableObject {
 
     private func syncVolumeFromHardware() {
         let defaultOut = getDefaultAudioDevice(scope: kAudioHardwarePropertyDefaultOutputDevice)
-        guard defaultOut != 0 else { return }
-        let vol = getVolume(for: defaultOut)
-        let muted = getMute(for: defaultOut)
-        if abs(outputVolume - vol) > 0.002 {
-            outputVolume = vol
+        func writable(_ selector: AudioObjectPropertySelector, _ channel: UInt32 = 0) -> Bool {
+            var property = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioDevicePropertyScopeOutput, mElement: channel)
+            var value: DarwinBoolean = false
+            return AudioObjectIsPropertySettable(defaultOut, &property, &value) == noErr && value.boolValue
         }
-        if isMuted != muted {
-            isMuted = muted
-        }
+        let volume = defaultOut == 0 ? nil : getVolume(for: defaultOut)
+        let mute = defaultOut == 0 ? nil : getMute(for: defaultOut)
+        let adjustable = volume != nil && (writable(kAudioHardwareServiceDeviceProperty_VirtualMainVolume)
+            || [UInt32(0), 1, 2].contains { writable(kAudioDevicePropertyVolumeScalar, $0) })
+        let muteEnabled = mute != nil && writable(kAudioDevicePropertyMute)
+        if hasVolume != (volume != nil) { hasVolume = volume != nil }
+        if canSetVolume != adjustable { canSetVolume = adjustable }
+        if canSetMute != muteEnabled { canSetMute = muteEnabled }
+        if let volume, abs(outputVolume - volume) > 0.002 { outputVolume = volume }
+        if isMuted != (mute ?? false) { isMuted = mute ?? false }
     }
 
     public var currentOutputName: String {
@@ -211,6 +197,7 @@ public final class AudioBluetoothStore: ObservableObject {
     // MARK: - CoreAudio Enumeration & Switching (100% Public HAL API)
 
     public func refreshAudioDevices() {
+        guard isUIActive else { return }
         let defaultOut = getDefaultAudioDevice(scope: kAudioHardwarePropertyDefaultOutputDevice)
         let defaultIn = getDefaultAudioDevice(scope: kAudioHardwarePropertyDefaultInputDevice)
 
@@ -271,6 +258,8 @@ public final class AudioBluetoothStore: ObservableObject {
             }
         }
 
+        outs.sort { $0.isCurrentDefault && !$1.isCurrentDefault }
+        ins.sort { $0.isCurrentDefault && !$1.isCurrentDefault }
         if outputDevices != outs {
             outputDevices = outs
         }
@@ -278,16 +267,7 @@ public final class AudioBluetoothStore: ObservableObject {
             inputDevices = ins
         }
 
-        if defaultOut != 0 {
-            let vol = getVolume(for: defaultOut)
-            let muted = getMute(for: defaultOut)
-            if abs(outputVolume - vol) > 0.002 {
-                outputVolume = vol
-            }
-            if isMuted != muted {
-                isMuted = muted
-            }
-        }
+        syncVolumeFromHardware()
         listenerHub?.observeOutputDevice(defaultOut)
     }
 
@@ -390,6 +370,8 @@ public final class AudioBluetoothStore: ObservableObject {
     // MARK: - Zero-Subprocess Native IOBluetooth + IORegistry Snapshot (< 0.5ms)
 
     public func refreshBluetoothDevices(force: Bool = false) {
+        guard isUIActive else { return }
+        let generation = session
         let now = Date().timeIntervalSinceReferenceDate
         if !force && !bluetoothDevices.isEmpty && (now - lastBluetoothRefreshTime) < 1.5 {
             return
@@ -405,7 +387,7 @@ public final class AudioBluetoothStore: ObservableObject {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let parsed = Self.fetchNativeBluetoothSnapshot()
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.isUIActive, self.session == generation else { return }
                 self.isRefreshingBluetooth = false
                 self.lastBluetoothRefreshTime = Date().timeIntervalSinceReferenceDate
                 if self.bluetoothPoweredOn != parsed.poweredOn {
@@ -532,8 +514,8 @@ public final class AudioBluetoothStore: ObservableObject {
         return size > 0
     }
 
-    private func getVolume(for devID: AudioDeviceID) -> Float {
-        var vol: Float32 = 0.5
+    private func getVolume(for devID: AudioDeviceID) -> Float? {
+        var vol: Float32 = 0
         var addr = AudioObjectPropertyAddress(
             mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
             mScope: kAudioDevicePropertyScopeOutput,
@@ -556,10 +538,10 @@ public final class AudioBluetoothStore: ObservableObject {
                 return Float(vol)
             }
         }
-        return 0.5
+        return nil
     }
 
-    private func getMute(for devID: AudioDeviceID) -> Bool {
+    private func getMute(for devID: AudioDeviceID) -> Bool? {
         var val: UInt32 = 0
         var size = UInt32(MemoryLayout<UInt32>.size)
         var addr = AudioObjectPropertyAddress(
@@ -571,7 +553,7 @@ public final class AudioBluetoothStore: ObservableObject {
            AudioObjectGetPropertyData(devID, &addr, 0, nil, &size, &val) == noErr {
             return val != 0
         }
-        return false
+        return nil
     }
 
     // MARK: - Native IOBluetooth + IORegistry Reader (Zero Subprocesses)
@@ -611,7 +593,6 @@ public final class AudioBluetoothStore: ObservableObject {
                 ?? readIOBluetoothBatteryPercent(dev, selectorName: "batteryPercentCombined")
                 ?? readIOBluetoothBatteryPercent(dev, selectorName: "headsetBatteryPercent")
                 ?? hidBatteries.byAddress[normAddr]
-                ?? hidBatteries.byName[name]
 
             let item = BluetoothDeviceInfo(
                 name: name,

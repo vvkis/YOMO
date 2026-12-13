@@ -537,7 +537,7 @@ public final class SpaceCleanerStore: ObservableObject {
             return "正在清理…"
         }
         if let report = lastReport, totalReclaimableBytes == 0 {
-            return "已释放 \(SpaceByteFormatter.format(report.totalFreedBytes))"
+            return "删除 \(SpaceByteFormatter.format(report.totalFreedBytes)) · 移入废纸篓 \(SpaceByteFormatter.format(report.trashedBytes))"
         }
         if hasScanned {
             return totalReclaimableBytes > 0
@@ -554,6 +554,12 @@ public final class SpaceCleanerStore: ObservableObject {
 
     public func refreshVolumeSummary() {
         volumeSummary = DiskVolumeSummary.sampleBootVolume()
+    }
+
+    private var scanViews = Set<String>()
+    public func setScanView(_ view: String, visible: Bool) {
+        if visible { scanViews.insert(view) } else { scanViews.remove(view) }
+        if scanViews.isEmpty { cancelScan() }
     }
 
     public func startScan(clearReport: Bool = true) {
@@ -896,7 +902,7 @@ public final class SpaceCleanerStore: ObservableObject {
         let vaultDir = SpaceCleanerEngine.disabledVaultURL(home: home).standardizedFileURL.path
         let targetURL = URL(fileURLWithPath: item.sourcePath).standardizedFileURL
         let inAllowedDir = targetURL.path.hasPrefix(activeDir + "/") || targetURL.path.hasPrefix(vaultDir + "/")
-        guard inAllowedDir, targetURL.pathExtension.lowercased() == "plist" else {
+        guard inAllowedDir, SpaceCleanerEngine.validAgentPath(targetURL, home: home), togglingStartupItemID == nil else {
             return
         }
         do {
@@ -1543,6 +1549,7 @@ enum SpaceCleanerEngine {
             itemsByCategory[rule.category, default: []].append(item)
         }
 
+        if cancellation.isCancelled { return [] }
         // 2. Conservative Uninstalled App Leftovers scan (runs BEFORE dynamic ~/Library/Caches so orphans aren't double-counted)
         onProgress("正在比对本机应用并检测已卸载软件残留…")
         let leftoverItems = scanUninstalledAppLeftovers(
@@ -1554,6 +1561,7 @@ enum SpaceCleanerEngine {
             itemsByCategory[.appLeftovers, default: []].append(contentsOf: leftoverItems)
         }
 
+        if cancellation.isCancelled { return [] }
         // 3. Dynamic discovery of remaining user app caches under ~/Library/Caches (skipping Apple/protected/already claimed)
         onProgress("正在扫描 ~/Library/Caches 应用缓存…")
         let userCachesDir = URL(fileURLWithPath: home).appendingPathComponent("Library/Caches").standardizedFileURL
@@ -1978,7 +1986,7 @@ enum SpaceCleanerEngine {
         plan: ScanPlan, claimedPaths: inout Set<String>
     ) -> [CleanerItem] {
         let fm = FileManager.default
-        let installedBundleIDs = collectInstalledBundleIDs(home: home, runningApps: runningApps)
+        let installedBundleIDs = collectInstalledBundleIDs(home: home, runningApps: runningApps, cancellation: plan.cancellation)
 
         let scanLocations: [(relDir: String, label: String, stripSuffix: String?)] = [
             ("Library/Application Support", "Application Support", nil),
@@ -1993,6 +2001,7 @@ enum SpaceCleanerEngine {
         var pathsByBundleID: [String: [(path: String, label: String, bytes: UInt64, files: Int)]] = [:]
 
         for loc in scanLocations {
+            if plan.cancellation.isCancelled { return [] }
             let dirURL = URL(fileURLWithPath: home).appendingPathComponent(loc.relDir).standardizedFileURL
             guard let entries = try? fm.contentsOfDirectory(
                 at: dirURL,
@@ -2079,7 +2088,7 @@ enum SpaceCleanerEngine {
         return items.sorted { $0.byteSize > $1.byteSize }
     }
 
-    private static func collectInstalledBundleIDs(home: String, runningApps: [String: String]) -> Set<String> {
+    private static func collectInstalledBundleIDs(home: String, runningApps: [String: String], cancellation: Progress) -> Set<String> {
         let fm = FileManager.default
         var ids = Set<String>()
 
@@ -2099,7 +2108,7 @@ enum SpaceCleanerEngine {
         ]
 
         func scanBundles(in dirURL: URL, depth: Int, maxDepth: Int) {
-            guard depth <= maxDepth,
+            guard !cancellation.isCancelled, depth <= maxDepth,
                   let entries = try? fm.contentsOfDirectory(
                     at: dirURL,
                     includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
@@ -2107,6 +2116,7 @@ enum SpaceCleanerEngine {
                   ) else { return }
 
             for url in entries {
+                if cancellation.isCancelled { return }
                 let ext = url.pathExtension.lowercased()
                 if ext == "app" || ext == "prefpane" || ext == "component" || ext == "vst3" || ext == "driver" || ext == "appex" {
                     if let bid = Bundle(url: url)?.bundleIdentifier?.lowercased(), !bid.isEmpty {
@@ -2165,6 +2175,16 @@ enum SpaceCleanerEngine {
     }
 
     // MARK: - Native Zero-Subprocess Startup / Login Items Scanner & User Toggle
+
+    static func validAgentPath(_ url: URL, home: String) -> Bool {
+        let base = URL(fileURLWithPath: home).standardizedFileURL
+        let parent = url.deletingLastPathComponent().path
+        guard parent == base.appendingPathComponent("Library/LaunchAgents").path ||
+              parent == disabledVaultURL(home: home).path else { return false }
+        let expected = base.resolvingSymlinksInPath().path + String(parent.dropFirst(base.path.count))
+        return url.pathExtension == "plist" && url.deletingLastPathComponent().resolvingSymlinksInPath().path == expected
+            && (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true
+    }
 
     static func disabledVaultURL(home: String) -> URL {
         URL(fileURLWithPath: home)
@@ -2568,7 +2588,7 @@ enum SpaceCleanerEngine {
         let destination = directory.appendingPathComponent(fileName)
         let sourceDir = currentURL.deletingLastPathComponent().path
         guard (sourceDir == activeDir.path || sourceDir == vaultDir.path),
-              currentURL.pathExtension == "plist", isPathSafeToMutate(currentURL.path, home: home),
+              validAgentPath(currentURL, home: home),
               let data = try? Data(contentsOf: currentURL),
               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               plist["Label"] as? String == item.label else {
@@ -2578,7 +2598,7 @@ enum SpaceCleanerEngine {
         do {
             if moving {
                 try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                guard isPathSafeToMutate(destination.path, home: home), !fm.fileExists(atPath: destination.path) else {
+                guard validAgentPath(destination, home: home), !fm.fileExists(atPath: destination.path) else {
                     return (false, "存在同名配置或路径已变化，未覆盖 " + fileName)
                 }
                 try fm.moveItem(at: currentURL, to: destination)

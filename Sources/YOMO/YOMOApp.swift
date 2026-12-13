@@ -42,7 +42,7 @@ private struct BadgeRenderKey: Equatable {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private static let statusItemAutosaveName = "YOMO.MainStatusItem"
     private var statusItem: NSStatusItem!
     private var panel: GlassPopoverPanel!
@@ -166,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
+                    self.syncVisibility()
                     let current = self.moduleSettings.glassAppearance
                     guard current != lastAppliedAppearance else { return }
                     lastAppliedAppearance = current
@@ -316,12 +317,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             keepAwakeStore.setUIActive(true)
             if moduleSettings.hidpiEnabled {
                 displayStore.setUIActive(true)
-                displayStore.refreshDisplays()
             }
             if moduleSettings.audioBluetoothEnabled {
                 audioBluetoothStore.setUIActive(true)
-                audioBluetoothStore.refreshAudioDevices()
-                audioBluetoothStore.refreshBluetoothDevices()
             }
             if moduleSettings.scrollReverserEnabled {
                 scrollReverserStore.refreshPermissionState()
@@ -349,7 +347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         duoBarStore.onPopoverOpened()
         keepAwakeStore.setUIActive(true)
-        audioBluetoothStore.setUIActive(true)
+        audioBluetoothStore.setUIActive(moduleSettings.audioBluetoothEnabled)
         clipboardStore.setUIActive(true)
 
         var tx = Transaction()
@@ -374,11 +372,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         duoBarStore.resetNavigation()
         moduleSettings.isEditingOverviewLayout = false
         clipboardStore.searchQuery = ""
-        let consoleVisible = (consoleWindow?.isVisible == true)
-        clipboardStore.setUIActive(consoleVisible)
-        displayStore.setUIActive(consoleVisible)
-        keepAwakeStore.setUIActive(consoleVisible)
-        audioBluetoothStore.setUIActive(consoleVisible)
+        syncVisibility()
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) { syncVisibility() }
+    func windowDidDeminiaturize(_ notification: Notification) { syncVisibility() }
+    func applicationDidHide(_ notification: Notification) { syncVisibility() }
+    func applicationDidUnhide(_ notification: Notification) { syncVisibility() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        duoBarStore?.refreshLaunchAtLoginState()
+    }
+
+    private func syncVisibility() {
+        let console = consoleWindow?.isVisible == true && consoleWindow?.isMiniaturized == false && !NSApp.isHidden
+        let visible = console || (panel.isEffectivelyVisible && !NSApp.isHidden)
+        duoBarStore.setConsoleOpen(console)
+        clipboardStore.setUIActive(visible && moduleSettings.clipboardEnabled)
+        displayStore.setUIActive(visible && moduleSettings.hidpiEnabled)
+        keepAwakeStore.setUIActive(visible && moduleSettings.keepAwakeEnabled)
+        audioBluetoothStore.setUIActive(visible && moduleSettings.audioBluetoothEnabled)
+        if !visible || !moduleSettings.spaceCleanerEnabled { spaceCleanerStore.cancelScan() }
     }
 
     private func openHubConsole(sectionKey: String?) {
@@ -419,6 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             win.toolbarStyle = .unified
             win.titleVisibility = .hidden
             win.titlebarAppearsTransparent = true
+            win.delegate = self
             win.titlebarSeparatorStyle = .none
             win.isMovableByWindowBackground = true
             win.minSize = NSSize(width: 820, height: 540)
@@ -441,30 +455,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    self.duoBarStore.setConsoleOpen(false)
-                    let popoverVisible = self.panel.isEffectivelyVisible
-                    self.clipboardStore.setUIActive(popoverVisible)
-                    self.displayStore.setUIActive(popoverVisible)
-                    self.keepAwakeStore.setUIActive(popoverVisible)
-                    self.audioBluetoothStore.setUIActive(popoverVisible)
                     if let obs = self.consoleCloseObserver {
                         NotificationCenter.default.removeObserver(obs)
                         self.consoleCloseObserver = nil
                     }
                     self.consoleWindow?.contentViewController = nil
                     self.consoleWindow = nil
+                    self.syncVisibility()
                 }
             }
             consoleWindow = win
         }
 
-        duoBarStore.setConsoleOpen(true)
-        clipboardStore.setUIActive(true)
-        displayStore.setUIActive(true)
-        keepAwakeStore.setUIActive(true)
-        audioBluetoothStore.setUIActive(true)
+        consoleWindow?.deminiaturize(nil)
         NSApp.activate()
         consoleWindow?.makeKeyAndOrderFront(nil)
+        syncVisibility()
     }
 
     private func startOutsideClickMonitor() {

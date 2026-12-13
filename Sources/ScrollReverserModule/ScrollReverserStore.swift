@@ -147,6 +147,7 @@ public final class ScrollReverserStore: ObservableObject {
         didSet {
             UserDefaults.standard.set(reverseVertical, forKey: Keys.reverseVertical)
             syncEngineConfig()
+            reconcileDirections()
         }
     }
 
@@ -154,6 +155,7 @@ public final class ScrollReverserStore: ObservableObject {
         didSet {
             UserDefaults.standard.set(reverseHorizontal, forKey: Keys.reverseHorizontal)
             syncEngineConfig()
+            reconcileDirections()
         }
     }
 
@@ -249,7 +251,7 @@ public final class ScrollReverserStore: ObservableObject {
                 return
             }
 
-            if !startTapInternal() {
+            if !startTapInternal() && (reverseVertical || reverseHorizontal) {
                 statusMessage = "无法创建事件监听，请确认辅助功能权限已生效"
             }
         } else {
@@ -290,20 +292,35 @@ public final class ScrollReverserStore: ObservableObject {
             case (true, true):
                 return "已开启 · \(scope)垂直+水平"
             case (true, false):
-                return mouseOnly ? "已开启 · 仅鼠标滚轮" : "已开启 · 全局垂直"
+                return mouseOnly ? "已开启 · 仅离散滚轮" : "已开启 · 全局垂直"
             case (false, true):
                 return "已开启 · \(scope)仅水平"
             case (false, false):
-                return "已开启 · 未勾选方向"
+                return "已暂停 · 未勾选方向"
             }
         }
+        if desiredEnabled && !reverseVertical && !reverseHorizontal { return "已暂停 · 请选择方向" }
         if !hasAccessibilityPermission && desiredEnabled {
             return "等待辅助功能授权"
         }
         return "已关闭"
     }
 
+    private func reconcileDirections() {
+        if !reverseVertical && !reverseHorizontal {
+            engine.stop()
+            isActive = false
+            if desiredEnabled { statusMessage = "已暂停，请至少开启一个方向" }
+        } else if moduleEnabled && desiredEnabled {
+            refreshPermissionState()
+        }
+    }
+
     private func startTapInternal() -> Bool {
+        guard moduleEnabled && (reverseVertical || reverseHorizontal) else {
+            reconcileDirections()
+            return false
+        }
         syncEngineConfig()
         let started = engine.start()
         isActive = started

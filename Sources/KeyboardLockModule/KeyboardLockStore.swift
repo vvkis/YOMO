@@ -17,7 +17,11 @@ private final class KeyboardLockTapEngine {
     private let onBlockedKeystroke: () -> Void
     private let onEmergencyUnlock: () -> Void
 
-    var isRunning: Bool { eventTap != nil }
+    var isRunning: Bool {
+        guard let tap = eventTap else { return false }
+        return CFMachPortIsValid(tap) && CGEvent.tapIsEnabled(tap: tap)
+    }
+    var onFailure: (() -> Void)?
 
     init(
         onBlockedKeystroke: @escaping () -> Void,
@@ -32,7 +36,8 @@ private final class KeyboardLockTapEngine {
     }
 
     func start() -> Bool {
-        if eventTap != nil { return true }
+        if isRunning { return true }
+        stop()
 
         let mask: CGEventMask =
             (1 << CGEventType.keyDown.rawValue) |
@@ -68,6 +73,7 @@ private final class KeyboardLockTapEngine {
 
         self.eventTap = tap
         self.runLoopSource = source
+        guard isRunning else { stop(); return false }
         return true
     }
 
@@ -88,6 +94,7 @@ private final class KeyboardLockTapEngine {
             if let tap = eventTap {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
+            if !isRunning { onFailure?() }
             return Unmanaged.passUnretained(event)
         }
 
@@ -285,6 +292,13 @@ public final class KeyboardLockStore: ObservableObject {
             }
         )
 
+        engine?.onFailure = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.unlock()
+                self?.statusMessage = "键盘监听中断，已解除锁定"
+            }
+        }
+
         // Never leave the keyboard locked across system sleep
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification,
@@ -337,6 +351,7 @@ public final class KeyboardLockStore: ObservableObject {
             }
             if isLocked && !(engine?.isRunning ?? false) {
                 unlock()
+                statusMessage = "键盘监听中断，已解除锁定"
             }
         }
     }

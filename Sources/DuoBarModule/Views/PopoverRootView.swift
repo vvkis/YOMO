@@ -55,8 +55,14 @@ public struct PopoverRootView: View {
     }
 
     public var body: some View {
-        let isDark = (colorScheme == .dark)
 
+        GeometryReader { geometry in
+            content.environment(\.popoverHeight, geometry.size.height)
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        let isDark = colorScheme == .dark
         ZStack(alignment: .top) {
             // Transparent outer backdrop catcher so clicking outside the glass card dismisses cleanly
             Color.clear
@@ -151,7 +157,7 @@ public struct PopoverRootView: View {
                         moduleSettings: moduleSettings,
                         updateStore: updateStore,
                         onBack: goBack,
-                        onOpenConsole: { onOpenConsole("dashboard") }
+                        onOpenConsole: { onOpenConsole("updates") }
                     )
                     .transition(pageTransition)
                 }

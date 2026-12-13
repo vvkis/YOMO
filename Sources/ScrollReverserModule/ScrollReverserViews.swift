@@ -59,7 +59,7 @@ public struct ScrollReverserPopoverView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("需要辅助功能权限")
                             .font(.system(size: 11.5, weight: .semibold))
-                        Text("授权后即可仅翻转外接鼠标滚轮方向")
+                        Text("授权后即可仅翻转离散滚轮方向")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                     }
@@ -80,9 +80,9 @@ public struct ScrollReverserPopoverView: View {
             VStack(spacing: 9) {
                 Toggle(isOn: $store.mouseOnly) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("仅翻转鼠标滚轮")
+                        Text("仅翻转离散滚轮")
                             .font(.system(size: 12, weight: .medium))
-                        Text("保留 Mac 触控板原生自然滚动")
+                        Text("连续滚动的鼠标和触控板不翻转")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                     }
@@ -195,8 +195,8 @@ public struct ScrollReverserConsoleView: View {
 
             ConsoleCard("翻转规则") {
                 ConsoleRow(
-                    title: "仅翻转外接鼠标滚轮",
-                    subtitle: "智能识别离散滚轮事件，保留 MacBook 触控板与妙控鼠标的自然滚动"
+                    title: "仅翻转离散滚轮",
+                    subtitle: "根据事件类型判断，触控板和部分平滑滚动鼠标不翻转"
                 ) {
                     ConsoleSwitch(isOn: $store.mouseOnly)
                 }

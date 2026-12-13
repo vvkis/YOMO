@@ -12,6 +12,7 @@ import SpaceCleanerModule
 
 public enum ConsoleSection: String, CaseIterable, Identifiable {
     case dashboard = "dashboard"
+    case updates
     case duobar = "duobar"
     case audioBluetooth = "audioBluetooth"
     case hidpi = "hidpi"
@@ -27,6 +28,7 @@ public enum ConsoleSection: String, CaseIterable, Identifiable {
     public var title: String {
         switch self {
         case .dashboard: return "模块总览"
+        case .updates: return "软件更新"
         case .duobar: return "状态栏"
         case .audioBluetooth: return "蓝牙与音频"
         case .hidpi: return "显示器"
@@ -42,6 +44,7 @@ public enum ConsoleSection: String, CaseIterable, Identifiable {
     public var icon: String {
         switch self {
         case .dashboard: return "square.grid.2x2"
+        case .updates: return "arrow.down.circle"
         case .duobar: return "menubar.rectangle"
         case .audioBluetooth: return "airpodspro"
         case .hidpi: return "display"
@@ -113,7 +116,7 @@ struct HubConsoleView: View {
                 Color.clear
                     .frame(height: 40)
 
-                ForEach(ConsoleSection.allCases) { section in
+                ForEach(ConsoleSection.allCases.filter { $0 != .updates }) { section in
                     ConsoleSidebarItem(
                         title: section.title,
                         icon: section.icon,
@@ -129,7 +132,7 @@ struct HubConsoleView: View {
 
                 SidebarUpdateFooter(updateStore: updateStore) {
                     withAnimation(.easeOut(duration: 0.14)) {
-                        viewModel.selectedSection = .dashboard
+                        viewModel.selectedSection = .updates
                     }
                 }
             }
@@ -169,6 +172,8 @@ struct HubConsoleView: View {
             // Right Detail Canvas
             Group {
                 switch viewModel.selectedSection {
+                case .updates:
+                    ConsolePageContainer(title: "软件更新") { AppUpdateCard(store: updateStore) }
                 case .dashboard:
                     DashboardHomeView(
                         moduleSettings: moduleSettings,
@@ -235,7 +240,7 @@ private struct DashboardHomeView: View {
                     icon: "menubar.rectangle",
                     tint: ConsoleTheme.accent,
                     title: "DuoBar 状态栏聚合",
-                    subtitle: "电量 \(duoBarStore.battery.percentage)% · 内存 \(Int(round(duoBarStore.memory.usagePercent)))% · \(duoBarStore.wifi.isPoweredOn ? "Wi-Fi 开" : "Wi-Fi 关")",
+                    subtitle: "电量 \(duoBarStore.battery.percentageText) · 内存 \(Int(round(duoBarStore.memory.usagePercent)))% · \(duoBarStore.wifi.isPoweredOn ? "Wi-Fi 开" : "Wi-Fi 关")",
                     badgeText: "核心常驻",
                     isOn: nil,
                     onOpen: { onSelect(.duobar) }
@@ -243,7 +248,7 @@ private struct DashboardHomeView: View {
             }
 
             // Optional Modular Utilities Card (grouped cleanly like WeChat Input settings list)
-            ConsoleCard("工具模块") {
+            ConsoleCard("工具模块 · 右侧开关控制模块启用状态") {
                 DashboardModuleRow(
                     icon: "airpodspro",
                     tint: .purple,
@@ -272,7 +277,7 @@ private struct DashboardHomeView: View {
                     icon: "cup.and.saucer.fill",
                     tint: .orange,
                     title: "防休眠 (KeepAwake)",
-                    subtitle: keepAwakeStore.statusSubtitle,
+                    subtitle: keepAwakeStore.isActive ? keepAwakeStore.statusSubtitle : "当前未运行",
                     badgeText: nil,
                     isOn: Binding(
                         get: { moduleSettings.keepAwakeEnabled },
@@ -765,7 +770,7 @@ private struct DashboardModuleRow: View {
                 Text(title)
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(.primary)
-                Text(subtitle)
+                Text(isOn?.wrappedValue == false ? "模块已停用" : subtitle)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -778,7 +783,7 @@ private struct DashboardModuleRow: View {
             }
 
             if let isOn {
-                ConsoleSwitch(isOn: isOn)
+                ConsoleSwitch(isOn: isOn).accessibilityLabel(title)
             } else if let badgeText {
                 Text(badgeText)
                     .font(.system(size: 11, weight: .medium))

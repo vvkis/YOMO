@@ -40,7 +40,7 @@ public struct KeepAwakePopoverView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(store.isActive ? "防休眠已开启" : "防休眠已关闭")
                         .font(.system(size: 13.5, weight: .bold))
-                    Text(store.isActive ? store.statusSubtitle : "点击下方任意时长立即阻止息屏")
+                    Text(store.errorMessage ?? (store.isActive ? store.statusSubtitle : "点击下方任意时长立即阻止息屏"))
                         .font(.system(size: 11))
                         .foregroundStyle(store.isActive ? Color.orange : Color.secondary)
                         .monospacedDigit()
@@ -149,7 +149,7 @@ public struct KeepAwakeConsoleView: View {
             ConsoleCard("当前状态") {
                 ConsoleRow(
                     title: store.isActive ? "防休眠运行中" : "防休眠未开启",
-                    subtitle: store.statusSubtitle
+                    subtitle: store.errorMessage ?? store.statusSubtitle
                 ) {
                     ConsoleActionButton(
                         store.isActive ? "立即关闭" : "立即开启",

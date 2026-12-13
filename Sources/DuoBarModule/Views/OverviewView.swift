@@ -46,6 +46,7 @@ struct OverviewView: View {
     @ObservedObject var keepAwakeStore: KeepAwakeStore
     @ObservedObject var audioBluetoothStore: AudioBluetoothStore
     @ObservedObject var scrollReverserStore: ScrollReverserStore
+    @Environment(\.popoverHeight) private var panelHeight
     @ObservedObject var clipboardStore: ClipboardStore
     @ObservedObject var keyboardLockStore: KeyboardLockStore
     @ObservedObject var spaceCleanerStore: SpaceCleanerStore
@@ -210,7 +211,7 @@ struct OverviewView: View {
 
             // Flat Single-Layer ZStack Bento Canvas (Zero view destruction during cross-row reordering!)
             // Automatically becomes scrollable when enlarged 4× tiles exceed the panel viewport so the footer stays reachable.
-            let maxCanvasHeight: CGFloat = isEditing ? 464 : 496
+            let maxCanvasHeight = max(80, panelHeight - (isEditing ? 136 : 104))
             let bentoCanvas = ZStack(alignment: .topLeading) {
                 ForEach(activeTiles, id: \.self) { tile in
                     if let rect = layout.frames[tile] {
@@ -1137,20 +1138,25 @@ struct OverviewView: View {
                     .foregroundStyle(.primary.opacity(0.75))
                     .lineLimit(1)
                 Spacer()
-                Text("\(Int(round((audioBluetoothStore.isMuted ? 0 : audioBluetoothStore.outputVolume) * 100)))%")
+                Text(audioBluetoothStore.hasVolume ? "\(Int(round((audioBluetoothStore.isMuted ? 0 : audioBluetoothStore.outputVolume) * 100)))%" : "—")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.primary.opacity(0.85))
                     .monospacedDigit()
             }
             .padding(.horizontal, 2)
 
-            TactileVolumeBar(
-                volume: audioBluetoothStore.outputVolume,
-                isMuted: audioBluetoothStore.isMuted,
-                onVolumeChange: { audioBluetoothStore.setOutputVolume($0) },
-                onToggleMute: { audioBluetoothStore.setOutputMute(!audioBluetoothStore.isMuted) }
-            )
-            .allowsHitTesting(!isEditing)
+            if audioBluetoothStore.canSetVolume {
+                TactileVolumeBar(
+                    muteEnabled: audioBluetoothStore.canSetMute,
+                    volume: audioBluetoothStore.outputVolume,
+                    isMuted: audioBluetoothStore.isMuted,
+                    onVolumeChange: { audioBluetoothStore.setOutputVolume($0) },
+                    onToggleMute: { audioBluetoothStore.setOutputMute(!audioBluetoothStore.isMuted) }
+                )
+                .allowsHitTesting(!isEditing)
+            } else {
+                Text("请在输出设备上调节音量").font(.caption).foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

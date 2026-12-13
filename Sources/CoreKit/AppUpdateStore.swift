@@ -906,8 +906,8 @@ public final class AppUpdateStore: ObservableObject {
             sleep 0.1
             i=$((i + 1))
         done
-        if kill -0 "$OLD_PID" 2>/dev/null; then exit 1; fi
         STAGED=\(qStaged)
+        if kill -0 "$OLD_PID" 2>/dev/null; then /bin/rm -rf "$STAGED"; exit 1; fi
         TARGET=\(qTarget)
         BACKUP=\(qBackup)
         ROOT=\(qStageRoot)
@@ -938,7 +938,7 @@ public final class AppUpdateStore: ObservableObject {
         targetAppPath: String,
         stagingRootPath: String
     ) -> Bool {
-        let local = targetAppPath + ".staged-" + UUID().uuidString
+        let local = targetAppPath + ".staged-" + UUID().uuidString + ".app"
         let fm = FileManager.default
         do {
             try fm.copyItem(atPath: stagedAppPath, toPath: local)

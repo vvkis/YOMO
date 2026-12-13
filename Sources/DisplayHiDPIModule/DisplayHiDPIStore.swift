@@ -17,7 +17,8 @@ public struct DisplayModeOption: Identifiable, Hashable {
     public let height: Int
     public let pixelWidth: Int
     public let pixelHeight: Int
-    public let refreshRate: Int
+    public let refreshRate: Double
+    public var rateLabel: String { refreshRate.formatted(.number.precision(.fractionLength(0...2))) + " Hz" }
     public let isHiDPI: Bool
     public let isDefault: Bool
     public let isNative: Bool
@@ -56,7 +57,7 @@ public struct DisplayDeviceInfo: Identifiable {
     public let currentHeight: Int
     public let currentPixelWidth: Int
     public let currentPixelHeight: Int
-    public let currentRefreshRate: Int
+    public let currentRefreshRate: Double
     public let currentIsHiDPI: Bool
     public let currentModeNumber: Int32?
     public let usesMonitorPanel: Bool
@@ -75,7 +76,7 @@ public struct DisplayDeviceInfo: Identifiable {
     public var currentSummary: String {
         let tag = currentIsHiDPI ? "HiDPI" : "普通"
         if currentRefreshRate > 0 {
-            return "\(currentWidth) × \(currentHeight) · \(tag) · \(currentRefreshRate)Hz"
+            return "\(currentWidth) × \(currentHeight) · \(tag) · \(currentRefreshRate.formatted(.number.precision(.fractionLength(0...2)))) Hz"
         }
         return "\(currentWidth) × \(currentHeight) · \(tag)"
     }
@@ -101,7 +102,7 @@ public struct DisplayDeviceInfo: Identifiable {
         switch filter {
         case .hiDPIOnly:
             let hi = base.filter { $0.isHiDPI }
-            return hi.isEmpty ? base : hi
+            return hi
         case .all:
             return base
         }
@@ -182,15 +183,17 @@ public final class DisplayHiDPIStore: ObservableObject {
     private var screenObserver: NSObjectProtocol?
     private var screenChangeDebounceWorkItem: DispatchWorkItem?
     private var isUIActive: Bool = false
-    private var needsRefreshOnOpen: Bool = false
+    private var rollbackOrigin: (displayID: CGDirectDisplayID, vendor: UInt32, product: UInt32, modeID: Int32)?
+    @Published public private(set) var revertLabel = "恢复上一模式"
 
     private enum RollbackTarget {
         case mpMode(displayID: CGDirectDisplayID, modeNumber: Int32)
         case cgMode(displayID: CGDirectDisplayID, mode: CGDisplayMode)
     }
 
-    public init() {
-        refreshDisplays()
+    public init() {}
+
+    private func listen() {
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
@@ -210,17 +213,20 @@ public final class DisplayHiDPIStore: ObservableObject {
     }
 
     public func setUIActive(_ active: Bool) {
+        guard isUIActive != active else { return }
         isUIActive = active
-        if active && needsRefreshOnOpen {
+        if active {
+            listen()
             refreshDisplays()
+        } else {
+            screenChangeDebounceWorkItem?.cancel()
+            if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+            screenObserver = nil
         }
     }
 
     private func handleScreenParametersChanged() {
-        guard isUIActive else {
-            needsRefreshOnOpen = true
-            return
-        }
+        guard isUIActive else { return }
         screenChangeDebounceWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             Task { @MainActor [weak self] in
@@ -246,7 +252,7 @@ public final class DisplayHiDPIStore: ObservableObject {
     }
 
     public func refreshDisplays() {
-        needsRefreshOnOpen = false
+        guard isUIActive else { return }
         screenChangeDebounceWorkItem?.cancel()
         screenChangeDebounceWorkItem = nil
 
@@ -254,6 +260,7 @@ public final class DisplayHiDPIStore: ObservableObject {
         var count: UInt32 = 0
         guard CGGetOnlineDisplayList(UInt32(displayIDs.count), &displayIDs, &count) == .success else {
             displays = []
+            clearRollback()
             return
         }
 
@@ -309,6 +316,11 @@ public final class DisplayHiDPIStore: ObservableObject {
         mpDisplaysByID = mpMap
         cgModesByDisplay = newCGModes
         displays = newDisplays
+        if let origin = rollbackOrigin,
+           !newDisplays.contains(where: { display in
+               display.id == origin.displayID && display.vendorID == origin.vendor && display.productID == origin.product &&
+               CGDisplayCopyDisplayMode(display.id)?.ioDisplayModeID == origin.modeID
+           }) { clearRollback() }
         if selectedDisplayID == nil || !newDisplays.contains(where: { $0.id == selectedDisplayID }) {
             selectedDisplayID = newDisplays.first?.id
         }
@@ -332,7 +344,7 @@ public final class DisplayHiDPIStore: ObservableObject {
         let curH = (bridge.safeRead(curObj, key: "height") as? Int) ?? CGDisplayPixelsHigh(did)
         let curPW = (bridge.safeRead(curObj, key: "pixelsWide") as? Int) ?? curW
         let curPH = (bridge.safeRead(curObj, key: "pixelsHigh") as? Int) ?? curH
-        let curHz = (bridge.safeRead(curObj, key: "refreshRate") as? Int) ?? 0
+        let curHz = (bridge.safeRead(curObj, key: "refreshRate") as? NSNumber)?.doubleValue ?? 0
         let curHi = (bridge.safeRead(curObj, key: "isHiDPI") as? Bool) ?? (curPW > curW)
         let curNum = (bridge.safeRead(curObj, key: "modeNumber") as? NSNumber)?.int32Value
 
@@ -347,7 +359,7 @@ public final class DisplayHiDPIStore: ObservableObject {
             let h = (bridge.safeRead(m, key: "height") as? Int) ?? 0
             let pw = (bridge.safeRead(m, key: "pixelsWide") as? Int) ?? w
             let ph = (bridge.safeRead(m, key: "pixelsHigh") as? Int) ?? h
-            let hz = (bridge.safeRead(m, key: "refreshRate") as? Int) ?? 0
+            let hz = (bridge.safeRead(m, key: "refreshRate") as? NSNumber)?.doubleValue ?? 0
             let hi = (bridge.safeRead(m, key: "isHiDPI") as? Bool) ?? (pw > w)
             let isDef = (bridge.safeRead(m, key: "isDefaultMode") as? Bool) ?? false
             let isNat = (bridge.safeRead(m, key: "isNativeMode") as? Bool) ?? false
@@ -418,7 +430,7 @@ public final class DisplayHiDPIStore: ObservableObject {
         let curH = currentMode?.height ?? CGDisplayPixelsHigh(did)
         let curPW = currentMode?.pixelWidth ?? curW
         let curPH = currentMode?.pixelHeight ?? curH
-        let curHz = Int(round(currentMode?.refreshRate ?? 0))
+        let curHz = currentMode?.refreshRate ?? 0
         let curHi = curPW > curW
 
         let options = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
@@ -444,7 +456,7 @@ public final class DisplayHiDPIStore: ObservableObject {
             let h = m.height
             let pw = m.pixelWidth
             let ph = m.pixelHeight
-            let hz = Int(round(m.refreshRate))
+            let hz = m.refreshRate
             let hi = pw > w
             let isDef = (m.ioFlags & kDefaultFlag) != 0
             let isNat = (m.ioFlags & kNativeFlag) != 0
@@ -506,7 +518,7 @@ public final class DisplayHiDPIStore: ObservableObject {
         curH: Int,
         curPW: Int,
         curPH: Int,
-        curHz: Int,
+        curHz: Double,
         curHi: Bool,
         curNum: Int32?,
         usesMonitorPanel: Bool,
@@ -515,7 +527,7 @@ public final class DisplayHiDPIStore: ObservableObject {
         let nativeAspect = Double(max(1, nativeW)) / Double(max(1, nativeH))
 
         // 1. Collect distinct refresh rates for the currently active (width, height, isHiDPI)
-        var hzMap: [Int: DisplayModeOption] = [:]
+        var hzMap: [Double: DisplayModeOption] = [:]
         for opt in allOptions where opt.width == curW && opt.height == curH && opt.isHiDPI == curHi && opt.refreshRate > 0 {
             if opt.refreshRate >= 50 || opt.isCurrent {
                 if hzMap[opt.refreshRate] == nil || opt.isCurrent {
@@ -605,8 +617,35 @@ public final class DisplayHiDPIStore: ObservableObject {
         )
     }
 
+    private func clearRollback() {
+        lastAppliedRollback = nil
+        rollbackOrigin = nil
+        if canRevert { canRevert = false }
+    }
+
+    private func recordSwitch(_ target: RollbackTarget?, from previous: DisplayDeviceInfo,
+                              to option: DisplayModeOption, message: String) {
+        clearRollback()
+        refreshDisplays()
+        guard let actual = displays.first(where: { $0.id == previous.id }),
+              actual.currentWidth == option.width, actual.currentHeight == option.height,
+              actual.currentIsHiDPI == option.isHiDPI,
+              (option.cgModeIndex != nil || actual.currentModeNumber == nil || actual.currentModeNumber == option.modeNumber),
+              let current = CGDisplayCopyDisplayMode(previous.id) else {
+            statusMessage = "系统未确认目标模式，请核对显示器状态"
+            return
+        }
+        statusMessage = message
+        guard let target else { return }
+        lastAppliedRollback = target
+        rollbackOrigin = (actual.id, actual.vendorID, actual.productID, current.ioDisplayModeID)
+        revertLabel = "恢复 " + previous.name + " · " + previous.currentSummary
+        canRevert = true
+    }
+
     public func applyMode(_ option: DisplayModeOption, for displayID: CGDirectDisplayID) {
-        guard !option.isCurrent else { return }
+        guard isUIActive, !option.isCurrent, let previous = displays.first(where: { $0.id == displayID }),
+              let initialID = CGDisplayCopyDisplayMode(displayID)?.ioDisplayModeID else { return }
 
         // Capture rollback target before switching, but commit it only after switch succeeds
         let pendingRollback: RollbackTarget?
@@ -620,11 +659,11 @@ public final class DisplayHiDPIStore: ObservableObject {
             pendingRollback = nil
         }
 
-        let hzStr = option.refreshRate > 0 ? " @ \(option.refreshRate)Hz" : ""
+        let hzStr = option.refreshRate > 0 ? " @ \(option.rateLabel)" : ""
         let successMessage = "已切换至 \(option.resolutionText) \(option.isHiDPI ? "HiDPI" : "普通模式")\(hzStr)"
 
         let executeSwitch: @MainActor () -> Void = { [weak self] in
-            guard let self else { return }
+            guard let self, self.isUIActive, CGDisplayCopyDisplayMode(displayID)?.ioDisplayModeID == initialID else { return }
 
             // Preferred path: MonitorPanel.framework setModeNumber:
             if option.cgModeIndex == nil {
@@ -634,12 +673,7 @@ public final class DisplayHiDPIStore: ObservableObject {
                 }
                 let rc = MonitorPanelBridge.shared.setModeNumber(option.modeNumber, on: mpDisp)
                 if rc == 0 {
-                    if let pendingRollback {
-                        self.lastAppliedRollback = pendingRollback
-                        self.canRevert = true
-                    }
-                    self.statusMessage = successMessage
-                    self.refreshDisplays()
+                    self.recordSwitch(pendingRollback, from: previous, to: option, message: successMessage)
                 } else {
                     self.statusMessage = "切换失败 (错误码 \(rc))"
                 }
@@ -653,12 +687,7 @@ public final class DisplayHiDPIStore: ObservableObject {
                 return
             }
             if self.applyCoreGraphicsMode(modes[cgIndex], displayID: displayID) {
-                if let pendingRollback {
-                    self.lastAppliedRollback = pendingRollback
-                    self.canRevert = true
-                }
-                self.statusMessage = successMessage
-                self.refreshDisplays()
+                self.recordSwitch(pendingRollback, from: previous, to: option, message: successMessage)
             }
         }
 
@@ -670,9 +699,12 @@ public final class DisplayHiDPIStore: ObservableObject {
     }
 
     public func revertLastMode() {
-        guard let rollback = lastAppliedRollback else { return }
+        refreshDisplays()
+        guard isUIActive, let rollback = lastAppliedRollback else { return }
         let executeRevert: @MainActor () -> Void = { [weak self] in
             guard let self else { return }
+            self.refreshDisplays()
+            guard self.canRevert, self.isUIActive else { return }
             switch rollback {
             case .mpMode(let did, let modeNum):
                 guard let mpDisp = self.mpDisplaysByID[did] else {
@@ -681,8 +713,7 @@ public final class DisplayHiDPIStore: ObservableObject {
                 }
                 let rc = MonitorPanelBridge.shared.setModeNumber(modeNum, on: mpDisp)
                 if rc == 0 {
-                    self.lastAppliedRollback = nil
-                    self.canRevert = false
+                    self.clearRollback()
                     self.statusMessage = "已恢复上一个分辨率"
                     self.refreshDisplays()
                 } else {
@@ -690,8 +721,7 @@ public final class DisplayHiDPIStore: ObservableObject {
                 }
             case .cgMode(let did, let cgMode):
                 if self.applyCoreGraphicsMode(cgMode, displayID: did) {
-                    self.lastAppliedRollback = nil
-                    self.canRevert = false
+                    self.clearRollback()
                     self.statusMessage = "已恢复上一个分辨率"
                     self.refreshDisplays()
                 }

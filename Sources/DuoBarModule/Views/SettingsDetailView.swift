@@ -47,7 +47,10 @@ struct SettingsDetailView: View {
                         Button {
                             prefs.badgeStyle = style
                         } label: {
-                            Text(style.title)
+                            HStack(spacing: 4) {
+                                BadgePreview(store: store, style: style)
+                                Text(String(style.title.dropFirst(3))).lineLimit(1).minimumScaleFactor(0.75)
+                            }
                                 .font(.system(size: 11, weight: selected ? .semibold : .regular))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 6)
@@ -194,5 +197,26 @@ struct SettingsDetailView: View {
         case .failed:
             return "检查失败，请重试"
         }
+    }
+}
+
+struct BadgePreview: View {
+    let store: DuoBarStore
+    let style: BadgeStyle
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let image = StatusBadgeRenderer.render(
+            battery: store.latestBattery, wifi: store.latestWiFi, cpu: store.latestCPU,
+            memory: store.latestMemory, network: store.latestNetwork, style: style,
+            semanticColor: store.prefs.semanticColor,
+            showBatteryPercentInRing: store.prefs.showBatteryPercentInRing,
+            isDarkMenuBar: colorScheme == .dark
+        )
+        Image(nsImage: image)
+            .resizable().scaledToFit().frame(width: 49, height: 21)
+            .padding(.horizontal, 3)
+            .background(.background, in: RoundedRectangle(cornerRadius: 5))
+            .accessibilityHidden(true)
     }
 }

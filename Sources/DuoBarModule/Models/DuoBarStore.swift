@@ -164,7 +164,7 @@ public final class DuoBarStore: ObservableObject {
             }
             .store(in: &cancellables)
 
-        refreshAll(includeHeavy: true, forcePublish: true)
+        refreshAll()
         restartTimer()
     }
 
@@ -542,6 +542,7 @@ public final class DuoBarStore: ObservableObject {
     }
 
     public func setConsoleOpen(_ open: Bool) {
+        guard isConsoleOpen != open else { return }
         isConsoleOpen = open
         if open {
             publishLatestSnapshotsToUI()

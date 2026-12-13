@@ -328,7 +328,7 @@ public final class ClipboardStore: ObservableObject {
         didSet {
             UserDefaults.standard.set(recordingPaused, forKey: "clipboard.paused")
             captureGeneration &+= 1
-            lastChangeCount = NSPasteboard.general.changeCount
+            lastChangeCount = pasteboard.changeCount
             if recordingPaused { stopMonitoringTimer() } else { startMonitoringTimer() }
         }
     }
@@ -340,7 +340,8 @@ public final class ClipboardStore: ObservableObject {
 
     /// Internal snapshot updated even when UI is hidden (zero SwiftUI diffs while idle)
     private var latestEntries: [ClipboardEntry] = []
-    private var lastChangeCount: Int = NSPasteboard.general.changeCount
+    private let pasteboard: NSPasteboard
+    private var lastChangeCount = 0
     private var lastAutoCleanupCheckAt: Date = Date()
     private var timer: Timer?
     private var isModuleEnabled: Bool = true
@@ -370,7 +371,14 @@ public final class ClipboardStore: ObservableObject {
     private let historyFileURL: URL
     private let imagesDirURL: URL
 
-    public init(enabled: Bool = true) {
+    public convenience init(enabled: Bool = true) {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        self.init(enabled: enabled, storage: support.appendingPathComponent("YOMO"), pasteboard: .general)
+    }
+
+    init(enabled: Bool, storage: URL, pasteboard: NSPasteboard) {
+        self.pasteboard = pasteboard
         self.isModuleEnabled = enabled
         let ud = UserDefaults.standard
         let savedMax = ud.integer(forKey: Keys.maxHistoryCount)
@@ -382,9 +390,7 @@ public final class ClipboardStore: ObservableObject {
         let savedHours = ud.integer(forKey: Keys.autoCleanupHours)
         self.autoCleanupHours = (Self.minAutoCleanupHours...Self.maxAutoCleanupHours).contains(savedHours) ? savedHours : 24
 
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        self.storageDirURL = appSupport.appendingPathComponent("YOMO", isDirectory: true)
+        self.storageDirURL = storage
         self.historyFileURL = storageDirURL.appendingPathComponent("clipboard-history.json")
         self.imagesDirURL = storageDirURL.appendingPathComponent("clipboard-images", isDirectory: true)
 
@@ -393,9 +399,11 @@ public final class ClipboardStore: ObservableObject {
         appIconCache.countLimit = 32
 
         loadPersistedHistory()
-        setupSleepWakeObservers()
-        setupHotKeyManager()
-        lastChangeCount = NSPasteboard.general.changeCount
+        if pasteboard === NSPasteboard.general {
+            setupSleepWakeObservers()
+            setupHotKeyManager()
+        }
+        lastChangeCount = pasteboard.changeCount
     }
 
     deinit {
@@ -418,7 +426,7 @@ public final class ClipboardStore: ObservableObject {
     public func syncWithModuleEnabled(_ enabled: Bool) {
         isModuleEnabled = enabled
         if enabled {
-            lastChangeCount = NSPasteboard.general.changeCount
+            lastChangeCount = pasteboard.changeCount
             purgeExpiredIfDue(force: true)
             startMonitoringTimer()
             syncHotKeyRegistration()
@@ -430,6 +438,7 @@ public final class ClipboardStore: ObservableObject {
     }
 
     public func setUIActive(_ active: Bool) {
+        guard isUIActive != active else { return }
         isUIActive = active
         if active {
             purgeExpiredIfDue(force: true)
@@ -716,7 +725,7 @@ public final class ClipboardStore: ObservableObject {
     public func finishPendingPaste() {
         defer { pasteTarget = nil; pendingPaste = nil }
         guard let target = pasteTarget, let change = pendingPaste, !target.app.isTerminated,
-              NSPasteboard.general.changeCount == change else { return }
+              pasteboard.changeCount == change else { return }
         if NSWorkspace.shared.frontmostApplication == .current, NSApp.keyWindow == nil {
             _ = target.app.activate(options: [])
         }
@@ -724,14 +733,14 @@ public final class ClipboardStore: ObservableObject {
             guard let self, self.isModuleEnabled, !self.isScreenAsleep, self.autoPasteEnabled,
                   !target.app.isTerminated, NSWorkspace.shared.frontmostApplication == target.app,
                   let window = self.focusedWindow(target.app), CFEqual(window, target.window),
-                  NSPasteboard.general.changeCount == change, AXIsProcessTrusted() else { return }
+                  self.pasteboard.changeCount == change, AXIsProcessTrusted() else { return }
             Self.sendCommandVKeystroke(to: target.app.processIdentifier)
         }
     }
 
     @discardableResult
     public func copyEntry(_ entry: ClipboardEntry, triggerAutoPaste: Bool = true) -> Bool {
-        let pb = NSPasteboard.general
+        let pb = pasteboard
         pendingPaste = nil
         let pbItem = NSPasteboardItem()
         switch entry.kind {
@@ -888,7 +897,7 @@ public final class ClipboardStore: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        let pb = NSPasteboard.general
+        let pb = pasteboard
         pb.clearContents()
         guard pb.setString(text, forType: .string) else { showOCRToast("复制失败"); return }
         lastChangeCount = pb.changeCount
@@ -1158,6 +1167,7 @@ public final class ClipboardStore: ObservableObject {
                     if notifName == NSWorkspace.didWakeNotification && DisplayPowerState.areAllDisplaysAsleep() {
                         return
                     }
+                    guard self.isScreenAsleep else { return }
                     self.isScreenAsleep = false
                     if self.isModuleEnabled {
                         self.purgeExpiredIfDue(force: true)
@@ -1190,7 +1200,7 @@ public final class ClipboardStore: ObservableObject {
     private func checkPasteboardNow() {
         guard isModuleEnabled, !isScreenAsleep, !recordingPaused else { return }
         purgeExpiredIfDue(force: false)
-        let pb = NSPasteboard.general
+        let pb = pasteboard
         let currentCount = pb.changeCount
         guard currentCount != lastChangeCount else { return }
         lastChangeCount = currentCount

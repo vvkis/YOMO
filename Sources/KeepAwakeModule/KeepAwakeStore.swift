@@ -33,12 +33,23 @@ public final class KeepAwakeStore: ObservableObject {
     private var countdownTimer: Timer?
     private var isUIActive: Bool = false
 
-    public init() {}
+    private let create: (CFDictionary, UnsafeMutablePointer<IOPMAssertionID>) -> IOReturn
+    private let release: (IOPMAssertionID) -> IOReturn
+
+    public convenience init() {
+        self.init(create: IOPMAssertionCreateWithProperties, release: IOPMAssertionRelease)
+    }
+
+    init(create: @escaping (CFDictionary, UnsafeMutablePointer<IOPMAssertionID>) -> IOReturn,
+         release: @escaping (IOPMAssertionID) -> IOReturn) {
+        self.create = create
+        self.release = release
+    }
 
     deinit {
         countdownTimer?.invalidate()
         if hasAssertion {
-            IOPMAssertionRelease(assertionID)
+            _ = release(assertionID)
         }
     }
 
@@ -59,17 +70,9 @@ public final class KeepAwakeStore: ObservableObject {
         }
     }
 
+    @Published public private(set) var errorMessage: String?
+
     public func activate(duration: KeepAwakeDuration) {
-        selectedDuration = duration
-        countdownTimer?.invalidate()
-        countdownTimer = nil
-
-        if hasAssertion {
-            IOPMAssertionRelease(assertionID)
-            assertionID = 0
-            hasAssertion = false
-        }
-
         let timeoutSeconds = duration.rawValue * 60
         var props: [String: Any] = [
             kIOPMAssertionTypeKey: kIOPMAssertionTypePreventUserIdleDisplaySleep,
@@ -82,18 +85,23 @@ public final class KeepAwakeStore: ObservableObject {
         }
 
         var newID: IOPMAssertionID = 0
-        let rc = IOPMAssertionCreateWithProperties(props as CFDictionary, &newID)
-        if rc == kIOReturnSuccess {
-            assertionID = newID
-            hasAssertion = true
-        }
-
-        isActive = hasAssertion
-        guard hasAssertion else {
-            expirationDate = nil
-            remainingSeconds = nil
+        let rc = create(props as CFDictionary, &newID)
+        guard rc == kIOReturnSuccess else {
+            errorMessage = "无法创建防休眠会话，原设置不变"
             return
         }
+        if hasAssertion, release(assertionID) != kIOReturnSuccess {
+            let released = release(newID) == kIOReturnSuccess
+            errorMessage = released ? "无法替换原会话" : "释放断言失败，请退出 YOMO"
+            return
+        }
+        assertionID = newID
+        hasAssertion = true
+        errorMessage = nil
+        selectedDuration = duration
+        isActive = true
+        countdownTimer?.invalidate()
+        countdownTimer = nil
 
         if duration == .indefinite {
             expirationDate = nil
@@ -147,14 +155,16 @@ public final class KeepAwakeStore: ObservableObject {
     }
 
     public func deactivate() {
+        if hasAssertion, release(assertionID) != kIOReturnSuccess {
+            errorMessage = "未能结束防休眠会话，请重试"
+            return
+        }
+        errorMessage = nil
+        assertionID = 0
+        hasAssertion = false
         countdownTimer?.invalidate()
         countdownTimer = nil
         expirationDate = nil
-        if hasAssertion {
-            IOPMAssertionRelease(assertionID)
-            assertionID = 0
-            hasAssertion = false
-        }
         isActive = false
         remainingSeconds = nil
     }

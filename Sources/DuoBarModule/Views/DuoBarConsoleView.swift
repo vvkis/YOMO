@@ -24,9 +24,10 @@ public struct DuoBarConsoleView: View {
                     ConsoleRadioRow(
                         title: style.title,
                         subtitle: styleDescription(style),
-                        isSelected: prefs.badgeStyle == style
+                        isSelected: prefs.badgeStyle == style,
+                        action: { prefs.badgeStyle = style }
                     ) {
-                        prefs.badgeStyle = style
+                        BadgePreview(store: store, style: style)
                     }
                 }
             }
@@ -72,7 +73,7 @@ public struct DuoBarConsoleView: View {
 
                 ConsoleRow(
                     title: "开机自动启动 YOMO",
-                    subtitle: "登录后自动常驻菜单栏，随时一键呼出工具面板"
+                    subtitle: store.loginError ?? "登录后自动常驻菜单栏，随时一键呼出工具面板"
                 ) {
                     ConsoleSwitch(isOn: Binding(
                         get: { store.launchAtLogin },
