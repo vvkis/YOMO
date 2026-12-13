@@ -38,6 +38,7 @@ struct Regression {
             try update()
             try await clipboard()
             try devices()
+            try bluetoothBattery()
             try layout()
             try settingsNavigation()
             if CommandLine.arguments.contains("--release") { try verifyPackage() }
@@ -210,6 +211,40 @@ struct Regression {
             }
         }
         try check(true, "56 static bitmap badges")
+    }
+
+    static func bluetoothBattery() throws {
+        let audio = AudioBluetoothStore()
+        func earbuds(_ connected: Bool, left: Int?, right: Int?, box: Int?, main: Int? = nil) -> BluetoothDeviceInfo {
+            BluetoothDeviceInfo(name: "Earbuds", address: "test", isConnected: connected, minorType: "",
+                                leftBattery: left, rightBattery: right, caseBattery: box, mainBattery: main)
+        }
+        let paired = earbuds(false, left: 80, right: 79, box: 95, main: 80)
+        audio.bluetoothDevices = [paired]
+        try check(paired.statusWithoutBattery == "未连接" && !paired.hasAnyBattery && !paired.hasSplitEarbudBattery &&
+                  paired.leftBattery == nil && paired.rightBattery == nil && paired.caseBattery == nil && paired.mainBattery == nil,
+                  "discard all reported percentages while disconnected")
+        try check(paired.isAudioDevice && paired.symbolName == "airpodspro" &&
+                  audio.connectedAudioBluetooth == nil && audio.primarySubtitle == "未连接" && audio.compactBluetoothLabel == "未连接",
+                  "paired earbuds retain identity without appearing connected")
+        audio.bluetoothPoweredOn = false
+        try check(audio.compactBluetoothLabel == "蓝牙已关闭", "Bluetooth off is distinct from unpaired audio")
+        audio.bluetoothPoweredOn = true
+        let keyboard = BluetoothDeviceInfo(name: "Keys", address: "test2", isConnected: false, minorType: "Keyboard",
+                                           leftBattery: nil, rightBattery: nil, caseBattery: nil, mainBattery: 65)
+        try check(!keyboard.hasAnyBattery && keyboard.mainBattery == nil, "hide disconnected peripheral battery")
+        let reconnected = earbuds(true, left: 62, right: 58, box: nil)
+        audio.bluetoothDevices = [reconnected]
+        try check(audio.primarySubtitle == "Earbuds · L62% R58%" && reconnected.caseBattery == nil,
+                  "reconnection only uses newly supplied readings")
+        let partial = earbuds(true, left: nil, right: 37, box: 55)
+        try check(partial.hasSplitEarbudBattery && partial.leftBattery == nil &&
+                  partial.rightBattery == 37 && partial.caseBattery == 55, "keep partial split readings")
+        let empty = BluetoothDeviceInfo(name: "Headset", address: "test", isConnected: true, minorType: "Headset",
+                                        leftBattery: nil, rightBattery: nil, caseBattery: nil, mainBattery: nil)
+        audio.bluetoothDevices = [empty]
+        try check(!empty.hasAnyBattery && empty.statusWithoutBattery == "已连接 · 暂无电量数据" &&
+                  audio.primarySubtitle == empty.name, "connected without a battery report")
     }
 
     static func layout() throws {

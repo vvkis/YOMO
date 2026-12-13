@@ -253,7 +253,7 @@ private struct DashboardHomeView: View {
                     icon: "airpodspro",
                     tint: .purple,
                     title: "蓝牙与音频 (AirPods)",
-                    subtitle: audioBluetoothStore.primarySubtitle,
+                    subtitle: moduleSettings.audioBluetoothEnabled ? audioBluetoothStore.primarySubtitle : "已停用",
                     badgeText: nil,
                     isOn: $moduleSettings.audioBluetoothEnabled,
                     onOpen: { onSelect(.audioBluetooth) }

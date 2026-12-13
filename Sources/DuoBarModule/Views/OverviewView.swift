@@ -682,7 +682,7 @@ struct OverviewView: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                Text(compactAudioLabel)
+                Text(audioBluetoothStore.compactBluetoothLabel)
                     .font(.system(size: 10.5))
                     .foregroundStyle(.primary.opacity(0.72))
                     .lineLimit(1)
@@ -1155,7 +1155,7 @@ struct OverviewView: View {
                 )
                 .allowsHitTesting(!isEditing)
             } else {
-                Text("请在输出设备上调节音量").font(.caption).foregroundStyle(.secondary)
+                Text(audioBluetoothStore.outputDevices.isEmpty ? "暂无可用输出设备" : "请在输出设备上调节音量").font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 10)
@@ -1226,19 +1226,6 @@ struct OverviewView: View {
         if !store.wifi.isPoweredOn { return "已关闭" }
         if !store.wifi.isConnected { return "未连接" }
         return store.wifi.currentSSID ?? "已连接"
-    }
-
-    private var compactAudioLabel: String {
-        if let bt = audioBluetoothStore.connectedAudioBluetooth {
-            if let l = bt.leftBattery, let r = bt.rightBattery {
-                return "L\(l) R\(r)"
-            }
-            if let m = bt.mainBattery {
-                return "\(m)%"
-            }
-            return "已连接"
-        }
-        return audioBluetoothStore.currentOutputName
     }
 
     private var compactBatterySub: String {

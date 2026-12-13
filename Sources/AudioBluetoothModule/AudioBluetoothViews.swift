@@ -42,7 +42,7 @@ public struct AudioBluetoothPopoverView: View {
                     onVolumeChange: { store.setOutputVolume($0) },
                     onToggleMute: { store.setOutputMute(!store.isMuted) }
                 )
-            } else {
+            } else if !store.outputDevices.isEmpty {
                 Text("请在输出设备上调节音量").font(.caption).foregroundStyle(.secondary)
             }
 
@@ -71,9 +71,16 @@ public struct AudioBluetoothPopoverView: View {
                                     }
                                 }
 
-                                Text(primaryBT.name)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .lineLimit(1)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(primaryBT.name)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .lineLimit(1)
+                                    if !primaryBT.hasAnyBattery {
+                                        Text(primaryBT.statusWithoutBattery)
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
 
                                 Spacer(minLength: 4)
 
@@ -92,7 +99,7 @@ public struct AudioBluetoothPopoverView: View {
                                 .buttonStyle(.plain)
                             }
 
-                            if primaryBT.leftBattery != nil || primaryBT.rightBattery != nil || primaryBT.caseBattery != nil {
+                            if primaryBT.hasSplitEarbudBattery {
                                 HStack(spacing: 12) {
                                     if let l = primaryBT.leftBattery {
                                         MiniBatteryRingCell(title: "左耳 L", percent: l)
@@ -145,6 +152,13 @@ public struct AudioBluetoothPopoverView: View {
                             .padding(.horizontal, 6)
                             .padding(.top, 2)
 
+                        if store.outputDevices.isEmpty {
+                            Text("暂无可用输出设备")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(6)
+                        }
                         VStack(spacing: 2) {
                             ForEach(store.outputDevices) { dev in
                                 AudioOutputRow(device: dev) {
@@ -298,7 +312,7 @@ private struct BluetoothDeviceRow: View {
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                     } else {
-                        Text(device.isConnected ? "已连接" : "未连接")
+                        Text(device.statusWithoutBattery)
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     }
@@ -368,7 +382,7 @@ public struct AudioBluetoothConsoleView: View {
     public var body: some View {
         ConsolePageContainer(
             title: "蓝牙与音频",
-            subtitle: "原生读取 AirPods 左右耳与充电盒真实电量，支持一键连接/断开、路由切换与切回内建麦防降质。",
+            subtitle: "连接后可查看系统提供的耳机和充电盒电量，也可切换声音输出和麦克风。",
             trailing: {
                 HStack(spacing: 8) {
                     Text("启用蓝牙与音频模块")
@@ -386,7 +400,9 @@ public struct AudioBluetoothConsoleView: View {
                 }
 
                 ConsoleCard("AirPods 与蓝牙外设") {
-                    if store.bluetoothDevices.isEmpty {
+                    if store.bluetoothDevices.isEmpty && store.isRefreshingBluetooth {
+                        Text("正在读取蓝牙设备…").foregroundStyle(.secondary).padding()
+                    } else if store.bluetoothDevices.isEmpty {
                         ConsoleRow(title: "暂未发现配对的蓝牙音频或外设", subtitle: "在系统蓝牙配对 AirPods 或耳机后将自动显示") {
                             ConsoleActionButton("刷新") {
                                 store.refreshBluetoothDevices()
@@ -406,6 +422,9 @@ public struct AudioBluetoothConsoleView: View {
 
                 ConsoleCard("音频输出设备") {
                     VStack(spacing: 4) {
+                        if store.outputDevices.isEmpty {
+                            Text("暂无可用输出设备").foregroundStyle(.secondary).padding(6)
+                        }
                         ForEach(store.outputDevices) { dev in
                             AudioOutputRow(device: dev) {
                                 store.selectOutputDevice(dev)
@@ -428,6 +447,9 @@ public struct AudioBluetoothConsoleView: View {
                         ConsoleRowDivider()
                     }
                     VStack(spacing: 4) {
+                        if store.inputDevices.isEmpty {
+                            Text("暂无可用输入设备").foregroundStyle(.secondary).padding(6)
+                        }
                         ForEach(store.inputDevices) { dev in
                             AudioOutputRow(device: dev) {
                                 store.selectInputDevice(dev)

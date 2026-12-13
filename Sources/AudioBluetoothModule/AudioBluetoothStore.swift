@@ -41,12 +41,32 @@ public struct BluetoothDeviceInfo: Identifiable, Hashable, Sendable {
     public let caseBattery: Int?
     public let mainBattery: Int?
 
+    private let reportsSplitBattery: Bool
+
+    init(name: String, address: String, isConnected: Bool, minorType: String,
+         leftBattery: Int?, rightBattery: Int?, caseBattery: Int?, mainBattery: Int?) {
+        self.name = name
+        self.address = address
+        self.isConnected = isConnected
+        self.minorType = minorType
+        // IOBluetooth may retain percentages after disconnect. Keep only the device type hint.
+        reportsSplitBattery = leftBattery != nil || rightBattery != nil || caseBattery != nil
+        self.leftBattery = isConnected ? leftBattery : nil
+        self.rightBattery = isConnected ? rightBattery : nil
+        self.caseBattery = isConnected ? caseBattery : nil
+        self.mainBattery = isConnected ? mainBattery : nil
+    }
+
     public var hasAnyBattery: Bool {
-        leftBattery != nil || rightBattery != nil || caseBattery != nil || mainBattery != nil
+        hasSplitEarbudBattery || mainBattery != nil
     }
 
     public var hasSplitEarbudBattery: Bool {
-        leftBattery != nil || rightBattery != nil || caseBattery != nil
+        isConnected && reportsSplitBattery
+    }
+
+    var statusWithoutBattery: String {
+        isConnected ? "已连接 · 暂无电量数据" : "未连接"
     }
 
     public var isAudioDevice: Bool {
@@ -56,11 +76,11 @@ public struct BluetoothDeviceInfo: Identifiable, Hashable, Sendable {
             || lower.contains("speaker")
             || lower.contains("audio")
             || lower.contains("earbud")
-            || hasSplitEarbudBattery
+            || reportsSplitBattery
     }
 
     public var symbolName: String {
-        if hasSplitEarbudBattery {
+        if reportsSplitBattery {
             return "airpodspro"
         }
         let lowerType = minorType.lowercased()
@@ -104,6 +124,8 @@ public final class AudioBluetoothStore: ObservableObject {
         if active {
             setupCoreAudioListeners()
             setupBluetoothNotifications()
+            // Devices can disconnect while the UI and its listeners are inactive.
+            if !bluetoothDevices.isEmpty { bluetoothDevices = [] }
             refreshAudioDevices()
             refreshBluetoothDevices(force: true)
         } else {
@@ -166,7 +188,7 @@ public final class AudioBluetoothStore: ObservableObject {
     }
 
     public var currentOutputName: String {
-        outputDevices.first(where: { $0.isCurrentDefault })?.name ?? "默认输出"
+        outputDevices.first(where: { $0.isCurrentDefault })?.name ?? "暂未获取默认输出"
     }
 
     public var currentInputDevice: AudioDeviceInfo? {
@@ -181,6 +203,15 @@ public final class AudioBluetoothStore: ObservableObject {
         bluetoothDevices.first(where: { $0.isConnected && $0.isAudioDevice })
     }
 
+    public var compactBluetoothLabel: String {
+        if isRefreshingBluetooth && bluetoothDevices.isEmpty { return "正在读取…" }
+        guard bluetoothPoweredOn else { return "蓝牙已关闭" }
+        guard let bt = connectedAudioBluetooth else { return "未连接" }
+        if let left = bt.leftBattery, let right = bt.rightBattery { return "L\(left) R\(right)" }
+        if let main = bt.mainBattery { return "\(main)%" }
+        return "已连接"
+    }
+
     public var primarySubtitle: String {
         if let bt = connectedAudioBluetooth {
             if let l = bt.leftBattery, let r = bt.rightBattery {
@@ -191,10 +222,19 @@ public final class AudioBluetoothStore: ObservableObject {
             }
             return bt.name
         }
-        return currentOutputName
+        return compactBluetoothLabel
     }
 
     // MARK: - CoreAudio Enumeration & Switching (100% Public HAL API)
+
+    private func clearAudioDevices() {
+        if !outputDevices.isEmpty { outputDevices = [] }
+        if !inputDevices.isEmpty { inputDevices = [] }
+        if hasVolume { hasVolume = false }
+        if canSetVolume { canSetVolume = false }
+        if canSetMute { canSetMute = false }
+        listenerHub?.observeOutputDevice(0)
+    }
 
     public func refreshAudioDevices() {
         guard isUIActive else { return }
@@ -210,12 +250,14 @@ public final class AudioBluetoothStore: ObservableObject {
         var dataSize: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &propAddr, 0, nil, &dataSize) == noErr,
               dataSize > 0 else {
+            clearAudioDevices()
             return
         }
 
         let count = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
         var deviceIDs = [AudioDeviceID](repeating: 0, count: count)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &propAddr, 0, nil, &dataSize, &deviceIDs) == noErr else {
+            clearAudioDevices()
             return
         }
 
@@ -389,17 +431,19 @@ public final class AudioBluetoothStore: ObservableObject {
             DispatchQueue.main.async {
                 guard let self, self.isUIActive, self.session == generation else { return }
                 self.isRefreshingBluetooth = false
+                if self.pendingBluetoothRefresh {
+                    // A connection event invalidated this in-flight snapshot.
+                    self.pendingBluetoothRefresh = false
+                    self.refreshBluetoothDevices(force: true)
+                    return
+                }
+                self.btNotificationHub?.observeDisconnects(for: parsed.devices)
                 self.lastBluetoothRefreshTime = Date().timeIntervalSinceReferenceDate
                 if self.bluetoothPoweredOn != parsed.poweredOn {
                     self.bluetoothPoweredOn = parsed.poweredOn
                 }
                 if self.bluetoothDevices != parsed.devices {
                     self.bluetoothDevices = parsed.devices
-                }
-
-                if self.pendingBluetoothRefresh {
-                    self.pendingBluetoothRefresh = false
-                    self.refreshBluetoothDevices(force: true)
                 }
             }
         }
@@ -583,7 +627,7 @@ public final class AudioBluetoothStore: ObservableObject {
             guard !normAddr.isEmpty, seenAddresses.insert(normAddr).inserted else { continue }
 
             let name = dev.name ?? rawAddr
-            let connected = dev.isConnected()
+            let connected = poweredOn && dev.isConnected()
             let minorType = classifyBluetoothDeviceType(dev)
 
             let left = readIOBluetoothBatteryPercent(dev, selectorName: "batteryPercentLeft")
@@ -605,7 +649,7 @@ public final class AudioBluetoothStore: ObservableObject {
                 mainBattery: single
             )
 
-            if item.isAudioDevice || item.hasAnyBattery || !minorType.isEmpty {
+            if item.isAudioDevice || single != nil || !minorType.isEmpty {
                 result.append(item)
             }
         }
@@ -729,27 +773,26 @@ private final class BluetoothNotificationHub: NSObject {
         )
     }
 
-    @objc private func handleDeviceConnected(_ notification: IOBluetoothUserNotification?, device: IOBluetoothDevice?) {
-        if let device, let rawAddr = device.addressString {
-            let key = rawAddr.lowercased().replacingOccurrences(of: "-", with: ":").trimmingCharacters(in: .whitespacesAndNewlines)
-            if let existing = observedDisconnectNotifs.removeValue(forKey: key) {
-                existing.unregister()
-            }
-            if let disc = device.register(forDisconnectNotification: self, selector: #selector(handleDeviceDisconnected(_:device:))) {
-                observedDisconnectNotifs[key] = disc
-            }
+    // Include devices that were connected before the window opened. Reconcile on the main
+    // queue after each snapshot so callbacks never mutate the subscription collection.
+    func observeDisconnects(for devices: [BluetoothDeviceInfo]) {
+        let connected = Set(devices.filter(\.isConnected).map(\.address))
+        for address in observedDisconnectNotifs.keys.filter({ !connected.contains($0) }) {
+            observedDisconnectNotifs.removeValue(forKey: address)?.unregister()
         }
+        for address in connected where observedDisconnectNotifs[address] == nil {
+            guard let device = IOBluetoothDevice(addressString: address) else { continue }
+            observedDisconnectNotifs[address] = device.register(
+                forDisconnectNotification: self, selector: #selector(handleDeviceDisconnected(_:device:))
+            )
+        }
+    }
+
+    @objc private func handleDeviceConnected(_ notification: IOBluetoothUserNotification?, device: IOBluetoothDevice?) {
         onConnectionChanged()
     }
 
     @objc private func handleDeviceDisconnected(_ notification: IOBluetoothUserNotification?, device: IOBluetoothDevice?) {
-        notification?.unregister()
-        if let rawAddr = device?.addressString {
-            let key = rawAddr.lowercased().replacingOccurrences(of: "-", with: ":").trimmingCharacters(in: .whitespacesAndNewlines)
-            if let existing = observedDisconnectNotifs.removeValue(forKey: key), existing !== notification {
-                existing.unregister()
-            }
-        }
         onConnectionChanged()
     }
 
