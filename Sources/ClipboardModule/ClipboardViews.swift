@@ -109,7 +109,7 @@ public struct ClipboardPopoverView: View {
                             Text(store.entries.isEmpty ? "暂无剪贴板记录" : "没有匹配的记录")
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(.secondary)
-                            Text(store.entries.isEmpty ? "复制文本或截图后将自动记录，密码类敏感内容会自动过滤" : "尝试切换筛选或清空搜索词")
+                            Text(store.entries.isEmpty ? "仅过滤带敏感标记或识别到来源的内容" : "尝试切换筛选或清空搜索词")
                                 .font(.system(size: 10))
                                 .foregroundStyle(.tertiary)
                                 .multilineTextAlignment(.center)
@@ -708,7 +708,7 @@ public struct ClipboardConsoleView: View {
     public var body: some View {
         ConsolePageContainer(
             title: "剪贴板",
-            subtitle: "本地轻量历史剪贴板，支持图片离线 Vision OCR 与二维码识别；自动过滤密码管理器敏感内容。",
+            subtitle: "历史以明文存放在本机。敏感标记和前台应用过滤可能遗漏密码，复制敏感信息前请暂停记录。",
             trailing: {
                 HStack(spacing: 8) {
                     Text("启用模块")

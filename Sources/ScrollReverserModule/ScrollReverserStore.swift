@@ -166,7 +166,7 @@ public final class ScrollReverserStore: ObservableObject {
         }
     }
 
-    private var desiredEnabled: Bool
+    @Published public private(set) var desiredEnabled: Bool
     private var moduleEnabled: Bool = true
     private let engine: ScrollEventTapEngine
     private var activeObserver: NSObjectProtocol?
@@ -234,11 +234,12 @@ public final class ScrollReverserStore: ObservableObject {
     }
 
     public func toggle() {
-        setEnabled(!isActive)
+        setEnabled(!desiredEnabled)
     }
 
     public func setEnabled(_ enabled: Bool) {
         if enabled {
+            guard moduleEnabled else { return }
             desiredEnabled = true
             UserDefaults.standard.set(true, forKey: Keys.desiredEnabled)
 

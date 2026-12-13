@@ -799,6 +799,7 @@ public final class ClipboardStore: ObservableObject {
     }
 
     private func showCopyHUD(title: String, detail: String, isError: Bool) {
+        guard pasteboard === NSPasteboard.general else { return }
         if copyToastHUD == nil {
             copyToastHUD = ClipboardCopyToastHUD()
         }
@@ -1056,6 +1057,8 @@ public final class ClipboardStore: ObservableObject {
         return result
     }
 
+    private var loadingThumbnails = Set<String>()
+
     public func thumbnail(for entry: ClipboardEntry) -> NSImage? {
         guard entry.kind == .image, let fileName = entry.imageFileName else { return nil }
         let key = fileName as NSString
@@ -1063,27 +1066,27 @@ public final class ClipboardStore: ObservableObject {
             return cached
         }
         let url = imagesDirURL.appendingPathComponent(fileName)
-        // Decode downsampled 128px thumbnail via ImageIO instead of loading full multi-megapixel Retina bitmaps
-        let img: NSImage?
-        if let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
+        guard loadingThumbnails.insert(fileName).inserted else { return nil }
+        ioQueue.async { [weak self] in
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 128,
                 kCGImageSourceShouldCacheImmediately: true
             ]
-            if let cgThumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
-                img = NSImage(cgImage: cgThumb, size: NSSize(width: cgThumb.width, height: cgThumb.height))
-            } else {
-                img = nil
+            let thumb = CGImageSourceCreateWithURL(url as CFURL, nil).flatMap {
+                CGImageSourceCreateThumbnailAtIndex($0, 0, options as CFDictionary)
             }
-        } else {
-            img = nil
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.loadingThumbnails.remove(fileName)
+                guard let thumb, self.latestEntries.contains(where: { $0.imageFileName == fileName }) else { return }
+                let image = NSImage(cgImage: thumb, size: NSSize(width: thumb.width, height: thumb.height))
+                self.thumbnailCache.setObject(image, forKey: fileName as NSString, cost: thumb.width * thumb.height * 4)
+                if self.isUIActive { self.objectWillChange.send() }
+            }
         }
-        guard let img else { return nil }
-        let cost = max(1, Int(img.size.width * img.size.height * 4))
-        thumbnailCache.setObject(img, forKey: key, cost: cost)
-        return img
+        return nil
     }
 
     public func sourceIcon(for entry: ClipboardEntry) -> NSImage? {

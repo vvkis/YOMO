@@ -148,6 +148,17 @@ public final class DuoBarStore: ObservableObject {
             }
         }
 
+        // Signal quality changes do not require rediscovering nearby networks or routes.
+        wifiService.onSignalChanged = { [weak self] signal, rate in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isScreenAsleep, self.latestWiFi.isConnected else { return }
+                let bars = self.latestWiFi.signalBars
+                self.latestWiFi.rssi = signal
+                self.latestWiFi.transmitRateMbps = rate
+                if self.isUIActive && self.wifi != self.latestWiFi { self.wifi = self.latestWiFi }
+                if bars != self.latestWiFi.signalBars { self.onStatusBarNeedsRedraw?() }
+            }
+        }
         wifiService.startMonitoring()
 
         lastRefreshInterval = prefs.refreshInterval
@@ -351,7 +362,7 @@ public final class DuoBarStore: ObservableObject {
                 }
                 let mergedBat = detailed ? bat : mergeDetailedBatteryFields(from: self.latestBattery, into: bat)
                 self.latestBattery = mergedBat
-                if self.isUIActive {
+                if self.isUIActive && self.battery != mergedBat {
                     self.battery = mergedBat
                 }
                 self.onStatusBarNeedsRedraw?()
@@ -442,12 +453,14 @@ public final class DuoBarStore: ObservableObject {
                     if !self.isScreenAsleep { self.refreshAll(includeHeavy: self.isUIActive) }
                     return
                 }
+                let poweredUp = !self.latestWiFi.isPoweredOn && nextWiFi.isPoweredOn
                 let merged = mergeWiFiLists(from: self.latestWiFi, into: nextWiFi)
                 self.latestWiFi = merged
                 self.latestNetwork = nextNet
                 if self.isUIActive {
-                    self.wifi = merged
-                    self.network = nextNet
+                    if self.wifi != merged { self.wifi = merged }
+                    if self.network != nextNet { self.network = nextNet }
+                    if poweredUp && self.isPopoverOpen && self.currentPage == .wifi { self.scanNearbyWiFi() }
                 }
                 self.onStatusBarNeedsRedraw?()
             }
@@ -728,12 +741,13 @@ public final class DuoBarStore: ObservableObject {
     // MARK: - Wi-Fi Actions (In-Range Only)
 
     public func scanNearbyWiFi() {
-        guard latestWiFi.isPoweredOn, !latestWiFi.isScanning else { return }
+        guard !isScreenAsleep, isPopoverOpen, currentPage == .wifi, latestWiFi.isPoweredOn, !latestWiFi.isScanning else { return }
         latestWiFi.isScanning = true
         latestWiFi.scanError = nil
         if isUIActive {
             if wifi != latestWiFi { wifi = latestWiFi }
         }
+        let generation = sleepGeneration
         let current = latestWiFi.currentSSID
         let rssi = latestWiFi.rssi
         wifiService.scanAndClassifyNetworks(
@@ -743,6 +757,10 @@ public final class DuoBarStore: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.latestWiFi.isScanning = false
+                guard generation == self.sleepGeneration && !self.isScreenAsleep else {
+                    if self.isUIActive { self.wifi = self.latestWiFi }
+                    return
+                }
                 if self.latestWiFi.isPoweredOn {
                     self.latestWiFi.knownNetworks = knownNearby
                     self.latestWiFi.nearbyNetworks = otherNearby

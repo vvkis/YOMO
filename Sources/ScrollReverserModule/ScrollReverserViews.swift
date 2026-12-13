@@ -14,7 +14,7 @@ public struct ScrollReverserPopoverView: View {
         VStack(alignment: .leading, spacing: 10) {
             SubpageHeader(title: "鼠标滚轮翻转", onBack: onBack) {
                 Toggle("", isOn: Binding(
-                    get: { store.isActive },
+                    get: { store.desiredEnabled },
                     set: { store.setEnabled($0) }
                 ))
                 .toggleStyle(.switch)
@@ -38,9 +38,9 @@ public struct ScrollReverserPopoverView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(store.isActive ? "滚轮翻转已开启" : "滚轮翻转已关闭")
+                    Text(store.isActive ? "滚轮翻转已开启" : (store.desiredEnabled ? "滚轮翻转已暂停" : "滚轮翻转已关闭"))
                         .font(.system(size: 13.5, weight: .bold))
-                    Text(store.isActive ? store.statusSubtitle : "外接鼠标改为传统滚动，触控板保持自然滚动")
+                    Text(store.desiredEnabled ? store.statusSubtitle : "可分别翻转垂直和水平滚动方向")
                         .font(.system(size: 11))
                         .foregroundStyle(store.isActive ? Color.accentColor : Color.secondary)
                         .lineLimit(2)
@@ -185,7 +185,7 @@ public struct ScrollReverserConsoleView: View {
                 ) {
                     ConsoleSwitch(
                         isOn: Binding(
-                            get: { store.isActive },
+                            get: { store.desiredEnabled },
                             set: { store.setEnabled($0) }
                         ),
                         disabled: !moduleSettings.scrollReverserEnabled

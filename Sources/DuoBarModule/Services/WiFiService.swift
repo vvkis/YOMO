@@ -10,6 +10,7 @@ final class WiFiService: NSObject, CLLocationManagerDelegate, CWEventDelegate, @
     private var cachedScanNetworks: [CWNetwork] = []
 
     var onAuthorizationChanged: (@Sendable () -> Void)?
+    var onSignalChanged: (@Sendable (Int, Double) -> Void)?
     var onWiFiEventChanged: (@Sendable () -> Void)?
 
     override init() {
@@ -56,7 +57,7 @@ final class WiFiService: NSObject, CLLocationManagerDelegate, CWEventDelegate, @
     }
 
     func linkQualityDidChangeForWiFiInterface(withName interfaceName: String, rssi: Int, transmitRate: Double) {
-        onWiFiEventChanged?()
+        onSignalChanged?(rssi, transmitRate)
     }
 
     func sampleQuickState(previous: WiFiState) -> WiFiState {

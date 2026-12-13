@@ -1466,21 +1466,11 @@ enum SpaceCleanerEngine {
             relatedBundleIDs: []
         ),
         StaticRule(
-            id: "dev.jetbrains",
-            category: .developerCaches,
-            title: "JetBrains IDE 索引缓存",
-            detail: "IntelliJ / WebStorm / PyCharm / GoLand 历史缓存，打开项目会自动重建索引",
-            relativePaths: ["Library/Caches/JetBrains"],
-            safety: .recommended,
-            action: .deleteContents,
-            relatedBundleIDs: ["com.jetbrains.intellij", "com.jetbrains.pycharm", "com.jetbrains.webstorm", "com.jetbrains.goland"]
-        ),
-        StaticRule(
             id: "dev.huggingface",
             category: .developerCaches,
             title: "Hugging Face 本地模型缓存",
-            detail: "~/.cache/huggingface 中下载的大模型权重缓存，体积大但重新下载耗时",
-            relativePaths: [".cache/huggingface"],
+            detail: "~/.cache/huggingface/hub 中下载的大模型权重缓存，体积大但重新下载耗时",
+            relativePaths: [".cache/huggingface/hub"],
             safety: .review,
             action: .moveToTrash,
             relatedBundleIDs: []
@@ -1503,6 +1493,8 @@ enum SpaceCleanerEngine {
         // Track paths already covered by specialized rules so dynamic ~/Library/Caches discovery doesn't double-count
         var claimedNormalizedPaths = Set<String>()
 
+        // The JetBrains system directory may also contain Local History.
+        claimedNormalizedPaths.insert(URL(fileURLWithPath: home).appendingPathComponent("Library/Caches/JetBrains").path)
         // 1. Evaluate curated static rules
         onProgress("正在扫描浏览器与开发者工具缓存…")
         for rule in staticRules {
@@ -1596,15 +1588,15 @@ enum SpaceCleanerEngine {
                     id: "cache.user.\(name)",
                     category: .systemAndLogs,
                     title: "\(friendlyName) 缓存",
-                    detail: "位于 ~/Library/Caches/\(name) 的应用缓存，删除后软件会自动重建",
+                    detail: "未分类的 ~/Library/Caches/\(name)，请确认后移至废纸篓",
                     paths: [path],
                     byteSize: stats.bytes,
                     fileCount: stats.files,
-                    safety: .safe,
-                    deletionAction: .deleteContents,
+                    safety: .review,
+                    deletionAction: .moveToTrash,
                     runningAppName: runningName,
                     modifiedAt: nil,
-                    isSelected: runningName == nil
+                    isSelected: false
                 )
                 itemsByCategory[.systemAndLogs, default: []].append(item)
             }
@@ -1786,8 +1778,12 @@ enum SpaceCleanerEngine {
             for prefix in ["cache.user.", "leftover."] where item.id.hasPrefix(prefix) {
                 identifiers.append(String(item.id.dropFirst(prefix.count)))
             }
+            let reinstalled = item.category == .appLeftovers && identifiers.contains {
+                NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil
+            }
             let busy = item.runningAppName != nil || identifiers.contains { runningBundleIDs.contains($0.lowercased()) }
             for path in item.paths {
+                guard !reinstalled else { firstError = "已检测到对应应用，请重新扫描"; break }
                 guard !busy else { firstError = "应用正在运行，请退出后重新扫描"; break }
                 guard let files = item.inventory[path], let root = files[path],
                       isPathSafeToMutate(path, home: home), ScannedFile(path) == root else {

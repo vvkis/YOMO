@@ -13,6 +13,13 @@ struct WiFiDetailView: View {
             ScrollView { details }.frame(height: max(120, panelHeight - 16))
         }
         .frame(maxHeight: max(120, panelHeight - 16))
+        .onAppear {
+            store.scanNearbyWiFi()
+        }
+        .onDisappear {
+            store.passwordTargetSSID = nil
+            store.passwordInput = ""
+        }
     }
 
     private var details: some View {
@@ -307,13 +314,6 @@ struct WiFiDetailView: View {
             .padding(.horizontal, 4)
         }
         .padding(14)
-        .onAppear {
-            store.scanNearbyWiFi()
-        }
-        .onDisappear {
-            store.passwordTargetSSID = nil
-            store.passwordInput = ""
-        }
     }
 
     private var heroTitle: String {

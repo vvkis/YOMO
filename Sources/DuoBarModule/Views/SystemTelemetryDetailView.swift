@@ -226,7 +226,7 @@ struct SystemTelemetryDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.green.opacity(0.14))
+                    .fill(Color.secondary.opacity(0.11))
             )
         }
 
@@ -246,7 +246,7 @@ struct SystemTelemetryDetailView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "info.circle.fill")
                         .font(.system(size: 13))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(.secondary)
                     Text("端口 :\(exactPort) 未发现监听")
                         .font(.system(size: 12, weight: .semibold))
                         .monospacedDigit()
@@ -282,7 +282,7 @@ struct SystemTelemetryDetailView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "info.circle.fill")
                         .font(.system(size: 10))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(.secondary)
                     Text("端口 :\(exactPort) 未发现监听 · 以下为相关匹配")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary)
