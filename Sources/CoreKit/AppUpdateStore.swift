@@ -198,11 +198,11 @@ public final class AppUpdateStore: ObservableObject {
     public init() {}
 
     public var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.7.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.7.1"
     }
 
     public var currentBuild: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "13"
+        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "14"
     }
 
     public var displayCurrentVersion: String {
