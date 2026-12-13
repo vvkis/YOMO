@@ -13,10 +13,11 @@ struct SettingsDetailView: View {
 
     var body: some View {
         let available = max(100, panelHeight - 12)
-        ViewThatFits(in: .vertical) {
-            settings.fixedSize(horizontal: false, vertical: true)
-            ScrollView { settings }.frame(height: available)
+        // Measuring both fixed and scrolling copies during a page transition can loop in SwiftUI.
+        ScrollView(.vertical) {
+            settings
         }
+        .scrollBounceBehavior(.basedOnSize)
         .frame(maxHeight: available, alignment: .top)
         .onAppear { store.refreshLaunchAtLoginState() }
     }

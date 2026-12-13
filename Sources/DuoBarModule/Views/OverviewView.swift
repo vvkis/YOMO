@@ -163,7 +163,7 @@ struct OverviewView: View {
                     Image(systemName: "hand.draw.fill")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Color.accentColor)
-                    Text("拖拽移动 · 点角标 1×/2×/4× 缩放")
+                    Text("拖动排序 · 点角标调宽")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(.primary.opacity(0.88))
                         .lineLimit(1)
@@ -392,7 +392,7 @@ struct OverviewView: View {
                     .foregroundStyle(isEditing ? Color.accentColor : Color.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("开启后可直接按住卡片丝滑拖拽换位，或点击卡片右上角 1×/2×/4× 放大缩小")
+                .help("拖动卡片调整顺序，点右上角的数字切换宽度")
 
                 Spacer()
 
@@ -401,7 +401,7 @@ struct OverviewView: View {
                 } label: {
                     Text("外观与样式")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.primary.opacity(0.9))
                 }
                 .buttonStyle(.plain)
 

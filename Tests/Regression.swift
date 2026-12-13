@@ -1,6 +1,8 @@
 import AppKit
 import IOKit
 import SwiftUI
+import KeyboardLockModule
+import ScrollReverserModule
 @testable import CoreKit
 @testable import ClipboardModule
 @testable import DuoBarModule
@@ -37,6 +39,7 @@ struct Regression {
             try await clipboard()
             try devices()
             try layout()
+            try settingsNavigation()
             if CommandLine.arguments.contains("--release") { try verifyPackage() }
             print("Passed \(checks) checks")
         } catch {
@@ -228,6 +231,55 @@ struct Regression {
                 .frame(width: 316).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
             let size = NSHostingView(rootView: view).fittingSize
             try check(size.height <= height && size.height > 100, "audio layout \(size) fits \(height) pt")
+        }
+    }
+
+    static func settingsNavigation() throws {
+        // A sizing loop blocks the main run loop, so the timeout must run off the main queue.
+        let timeout = DispatchWorkItem {
+            fputs("FAIL settings navigation stalled during layout\n", stderr)
+            exit(1)
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: timeout)
+        defer { timeout.cancel() }
+
+        let store = DuoBarStore()
+        let modules = ModuleSettings()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let clipboard = ClipboardStore(enabled: false, storage: root.appendingPathComponent("navigation"), pasteboard: board)
+        let view = PopoverRootView(store: store, moduleSettings: modules, displayStore: DisplayHiDPIStore(),
+            keepAwakeStore: KeepAwakeStore(), audioBluetoothStore: AudioBluetoothStore(),
+            scrollReverserStore: ScrollReverserStore(), clipboardStore: clipboard,
+            keyboardLockStore: KeyboardLockStore(), spaceCleanerStore: SpaceCleanerStore(),
+            updateStore: AppUpdateStore(), onDismiss: {}, onOpenConsole: { _ in }, onQuit: {})
+
+        for height: CGFloat in [600, 420] {
+            let panel = GlassPopoverPanel(rootView: view)
+            panel.isReleasedWhenClosed = false
+            defer { panel.close() }
+            panel.setContentSize(NSSize(width: 356, height: height))
+
+            // A standalone fittingSize query misses the animated transition between the two pages.
+            func render() {
+                panel.displayIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+                panel.contentView?.layoutSubtreeIfNeeded()
+            }
+            render()
+            withAnimation(.interactiveSpring(response: 0.26, dampingFraction: 0.84)) {
+                modules.isEditingOverviewLayout = true
+            }
+            render()
+            for page: PopoverPage in [.settings, .overview] {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                    store.navigate(to: page)
+                }
+                render()
+                try check(store.currentPage == page && modules.isEditingOverviewLayout,
+                          "layout editor → \(page) remains responsive at \(height) pt")
+            }
+            modules.isEditingOverviewLayout = false
         }
     }
 
