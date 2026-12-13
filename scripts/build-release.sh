@@ -24,11 +24,11 @@ cleanup() {
 trap cleanup EXIT
 
 # 1. Build YOMO.app
-"$SCRIPT_DIR/build-app.sh"
+export TMPDIR="$REPO_ROOT/tmp"
+YOMO_UNIVERSAL=1 "$SCRIPT_DIR/build-app.sh"
 
 # 2. Build DMG installer (YOMO.app + /Applications symlink)
 echo "💿 Creating $DMG_NAME..."
-rm -f "$DIST_DIR"/YOMO-v*.dmg "$DIST_DIR"/YOMO-v*-source.zip
 mkdir -p "$DMG_STAGE"
 cp -R "$APP_BUNDLE" "$DMG_STAGE/YOMO.app"
 ln -s /Applications "$DMG_STAGE/Applications"
@@ -45,7 +45,7 @@ hdiutil create \
 # 3. Build clean Source ZIP (excluding .build, dist, .DS_Store, .git)
 echo "🗜️  Creating $SRC_ZIP_NAME..."
 mkdir -p "$SRC_STAGE"
-for item in Package.swift README.md README_EN.md LICENSE .gitignore Resources Sources scripts docs; do
+for item in Package.swift README.md README_EN.md LICENSE .gitignore Resources Sources Tests scripts docs; do
     if [ -e "$PROJECT_DIR/$item" ]; then
         cp -R "$PROJECT_DIR/$item" "$SRC_STAGE/"
     fi

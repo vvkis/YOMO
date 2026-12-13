@@ -86,7 +86,7 @@ Every extension module can be enabled or disabled independently in **Hub Console
       <p><b>Highlights</b></p>
       <ul>
         <li><b>Real-Time Hardware Overview</b>: CPU load &amp; sparkline, load average, segmented memory bar (App / Wired / Compressed) with kernel pressure level, disk availability, local IP, and live upload/download speeds.</li>
-        <li><b>On-Demand Top Processes &amp; Listening Port Radar</b>: Samples top CPU and memory processes only while open, plus a native <b>Listening Port Radar</b> tab with live search, safe process termination, one-click <code>sudo</code> kill command copy for root services, and a shortcut to Activity Monitor.</li>
+        <li><b>Processes and TCP listeners</b> — YOMO checks the PID, process start time and listening socket again after confirmation. For other users or an unknown process, only inspection is available.</li>
         <li><b>Quick Wi-Fi Controls</b>: View band (2.4G / 5G / 6G), RSSI, and link speed, toggle Wi-Fi power, and scan/join nearby networks on demand.</li>
         <li><b>Deep Battery Insights</b>: Battery health, cycle count, wattage, estimated time remaining, and one-click Low Power Mode toggle.</li>
       </ul>
@@ -183,7 +183,7 @@ Every extension module can be enabled or disabled independently in **Hub Console
     <td width="62%" valign="top">
       <p><b>Highlights</b></p>
       <ul>
-        <li><b>Independent Mouse vs. Trackpad Direction</b>: Uses a low-level Quartz <code>CGEventTap</code> to distinguish discrete mouse scroll wheels from trackpad gestures—reversing external mouse scrolling while preserving macOS Trackpad natural scrolling.</li>
+        <li><b>Discrete wheel mode</b> — Continuous events from trackpads and some smooth-scrolling mice keep their direction. Disabling both axes removes the event tap.</li>
         <li><b>Separate Axis Controls</b>: Toggle vertical (up/down) and horizontal (tilt/side wheel) reversal independently.</li>
         <li><b>Zero Idle Overhead</b>: Completely tears down the <code>CGEventTap</code> when turned off or disabled (0% idle CPU).</li>
       </ul>
@@ -210,7 +210,7 @@ Every extension module can be enabled or disabled independently in **Hub Console
         <li><b>Instant Global Hotkey (<code>⇧⌘V</code>) &amp; Spacebar Quick Preview</b>: Zero-permission native Carbon global shortcut jumps straight into Clipboard History from any app; hover over any image or long text entry and hold <b>Spacebar</b> for an instant floating full-size / full-text preview.</li>
         <li><b>Text &amp; Image History</b>: Automatically records copied text and screenshots (with off-main-thread PNG encoding), displaying source app icons and relative timestamps.</li>
         <li><b>On-Demand Vision OCR &amp; QR/Barcode Scanning</b>: Extract text (OCR) and scan QR/barcodes directly from any copied image using Apple's native offline <code>Vision</code> framework.</li>
-        <li><b>Privacy-Aware Filtering</b>: Automatically skips sensitive pasteboard types (<code>ConcealedType</code> / <code>TransientType</code>) and password managers (Apple Passwords, 1Password, Bitwarden, KeePassXC, etc.).</li>
+        <li><b>Pause capture and hide previews</b> — Filtering uses sensitive pasteboard markers and the foreground app at sampling time. Fast app switches and unmarked secrets can bypass filtering. History and images are stored unencrypted under <code>~/Library/Application Support/YOMO</code> with owner-only permissions. Pause recording before handling secrets.</li>
         <li><b>Search, Pin &amp; Auto-Cleanup</b>: Instant search by text or source app, All / Text / Image / Pinned filters, one-click pinning, and a configurable auto-cleanup timer with custom retention hours.</li>
       </ul>
       <p><b>Example</b></p>
@@ -263,7 +263,7 @@ Every extension module can be enabled or disabled independently in **Hub Console
       </ul>
       <p><b>Example</b></p>
       <blockquote>
-        Running low on SSD space or tired of mystery background updaters? Open YOMO Console → Space Cleaner → click Smart Select to safely reclaim cache &amp; leftover gigabytes, then switch to Startup Items to toggle unwanted background agents off by app.
+        Check the permanent deletion list before confirming. Archives, leftovers and installers require individual selection. Items moved to Trash still occupy storage. The report lists both totals separately.
       </blockquote>
     </td>
   </tr>
@@ -284,7 +284,7 @@ Every extension module can be enabled or disabled independently in **Hub Console
         <li><b>Three Glass Themes</b>: Switch live between <code>Dark Smoked</code>, <code>Light Frosted</code>, and <code>Follow System</code>.</li>
         <li><b>Badge Personalization</b>: Combine 4 menu bar badge layouts with semantic colors or monochrome templates.</li>
         <li><b>Refresh Cadence</b>: Choose <code>1s</code>, <code>2s</code>, or <code>3s</code> sampling intervals.</li>
-        <li><b>Launch at Login &amp; Native In-Place Updater</b>: Native login item registration plus rate-limit-free GitHub Releases update checking and one-click in-place upgrades with SHA-256 verification.</li>
+        <li><b>Updates</b> — Before replacing an app, YOMO checks the GitHub release checksum, version, bundle ID, architecture, minimum OS and code integrity. A read-only location requires manual installation.</li>
       </ul>
     </td>
   </tr>
@@ -296,21 +296,17 @@ Every extension module can be enabled or disabled independently in **Hub Console
 
 ### Option 1: Download Release DMG (Recommended)
 
-1. Download **`YOMO-v1.6.2.dmg`** from the [Releases page](https://github.com/vvkis/YOMO/releases) (clean **`YOMO-v1.6.2-source.zip`** and `SHA256SUMS.txt` are also provided).
+1. Download a published DMG from [Releases](https://github.com/vvkis/YOMO/releases) or build **YOMO-v1.7.0.dmg** locally using the steps below.
 2. Open the `.dmg` and drag **`YOMO.app`** into **`Applications`**.
 3. Launch **YOMO**, open **Appearance & Style**, and enable **Launch at Login**.
 
 > [!NOTE]
-> **macOS Gatekeeper notice on first launch:**
-> Because YOMO is free open-source software signed locally (not Apple-notarized), macOS may warn that the developer cannot be verified on first launch. Clear the quarantine attribute with one command:
-> ```bash
-> xattr -cr /Applications/YOMO.app
-> ```
+> The default build uses an ad hoc signature without Apple notarization. A checksum checks file integrity and cannot independently authenticate the publisher. Verify the source and build locally from trusted code if macOS blocks the app.
 
 ### Option 2: Build from Source
 
 - **OS**: macOS 14.0 (Sonoma) or later (Apple Silicon & Intel)
-- **Toolchain**: **Xcode Command Line Tools** (Swift 5.10+) — **full Xcode is not required**
+- **Build tools** — Use Command Line Tools with macOS SDK 26 or later. Tested with Swift 6.4.2 and macOS SDK 27.2 without full Xcode.
 
 Install Command Line Tools if needed:
 
@@ -329,20 +325,23 @@ cd YOMO
 ./scripts/build-app.sh
 open dist/YOMO.app
 
+# Run isolated regression checks
+./scripts/test.sh
+
 # 3. (Optional) Build Release DMG + clean source ZIP + SHA256 checksums
 ./scripts/build-release.sh
-# Outputs: dist/YOMO-v1.6.2.dmg, dist/YOMO-v1.6.2-source.zip, dist/SHA256SUMS.txt
+# Outputs: dist/YOMO-v1.7.0.dmg, dist/YOMO-v1.7.0-source.zip, dist/SHA256SUMS.txt
 ```
 
 ### Permissions
 
-YOMO is **100% offline** with zero telemetry or network calls. Optional macOS permissions are requested only when needed:
+System sampling, clipboard history and OCR run locally. Automatic checks contact GitHub about eight seconds after launch if at least 24 hours have elapsed since the previous check. Disable automatic checks under Software Update in the dashboard. Manual checks and downloads use the network.
 
 | Permission | Purpose | Required? |
 | :--- | :--- | :--- |
 | **Location Services** | macOS 14+ requires Location access to read the current Wi-Fi SSID and scan nearby networks | Optional (signal bars & network speeds still work without it) |
 | **Bluetooth** | Read paired Bluetooth status, AirPods battery levels, and toggle connections | Only when using the Bluetooth module |
-| **Accessibility** | Reverse external mouse wheel scrolling (leaves trackpad untouched) or lock keyboard input in Cleaning Mode | Only when using Mouse Scroll Reverser or Keyboard Lock |
+| **Accessibility** | Scroll reversal, keyboard lock and optional auto-paste window verification and key delivery | Only for these features |
 
 ---
 
