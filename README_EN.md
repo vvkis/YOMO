@@ -296,7 +296,7 @@ Every extension module can be enabled or disabled independently in **Hub Console
 
 ### Option 1: Download Release DMG (Recommended)
 
-1. Download a published DMG from [Releases](https://github.com/vvkis/YOMO/releases) or build **YOMO-v1.7.1.dmg** locally using the steps below.
+1. Download a published DMG from [Releases](https://github.com/vvkis/YOMO/releases) or build **YOMO-v1.7.2.dmg** locally using the steps below.
 2. Open the `.dmg` and drag **`YOMO.app`** into **`Applications`**.
 3. Launch **YOMO**, open **Appearance & Style**, and enable **Launch at Login**.
 
@@ -330,7 +330,7 @@ open dist/YOMO.app
 
 # 3. (Optional) Build Release DMG + clean source ZIP + SHA256 checksums
 ./scripts/build-release.sh
-# Outputs: dist/YOMO-v1.7.1.dmg, dist/YOMO-v1.7.1-source.zip, dist/SHA256SUMS.txt
+# Outputs: dist/YOMO-v1.7.2.dmg, dist/YOMO-v1.7.2-source.zip, dist/SHA256SUMS.txt
 ```
 
 ### Permissions
