@@ -265,6 +265,33 @@ public struct StartupItemInfo: Identifiable, Hashable, Sendable {
     }
 }
 
+// Keep the scan-time identity of each entry. Never recursively delete a freshly enumerated tree.
+struct ScannedFile: Hashable, Sendable {
+    let device: dev_t
+    let inode: ino_t
+    let modified: Int
+    let nanos: Int
+    let size: off_t
+    let bytes: UInt64
+    let directory: Bool
+
+    init?(_ path: String) {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return nil }
+        let kind = info.st_mode & S_IFMT
+        guard kind == S_IFREG || kind == S_IFDIR else { return nil }
+        device = info.st_dev
+        inode = info.st_ino
+        modified = info.st_mtimespec.tv_sec
+        nanos = info.st_mtimespec.tv_nsec
+        size = info.st_size
+        directory = kind == S_IFDIR
+        bytes = directory ? 0 : UInt64(max(0, info.st_blocks)) * 512
+    }
+}
+
+typealias FileInventory = [String: ScannedFile]
+
 public struct CleanerItem: Identifiable, Hashable, Sendable {
     public let id: String
     public let category: CleanerCategoryID
@@ -277,6 +304,8 @@ public struct CleanerItem: Identifiable, Hashable, Sendable {
     public let deletionAction: CleanerDeletionAction
     public let runningAppName: String?
     public let modifiedAt: Date?
+    var inventory: [String: FileInventory] = [:]
+    var allowsBulkSelection: Bool { safety.defaultSelected && runningAppName == nil }
     public var isSelected: Bool
 
     public init(
@@ -378,6 +407,7 @@ public struct CleanupReport: Identifiable, Sendable {
     public let id = UUID()
     public let finishedAt: Date
     public let durationSeconds: TimeInterval
+    public let trashedBytes: UInt64
     public let totalFreedBytes: UInt64
     public let totalRemovedFiles: Int
     public let categorySummaries: [CleanupCategorySummary]
@@ -469,6 +499,7 @@ public final class SpaceCleanerStore: ObservableObject {
     @Published public var startupStatusMessage: String? = nil
     @Published public private(set) var togglingStartupItemID: String? = nil
 
+    private var scanCancellation = Progress(totalUnitCount: 1)
     private var scanGeneration: UInt64 = 0
     private let workQueue = DispatchQueue(label: "com.yomo.spacecleaner.worker", qos: .userInitiated)
     private let startupIconCache = NSCache<NSString, NSImage>()
@@ -529,6 +560,8 @@ public final class SpaceCleanerStore: ObservableObject {
         guard !isScanning && !isCleaning else { return }
         scanGeneration &+= 1
         let gen = scanGeneration
+        let cancellation = Progress(totalUnitCount: 1)
+        scanCancellation = cancellation
         isScanning = true
         scanProgressText = "正在分析用户缓存、开发工具与大文件…"
         if clearReport {
@@ -540,7 +573,7 @@ public final class SpaceCleanerStore: ObservableObject {
 
         workQueue.async { [weak self] in
             let vol = DiskVolumeSummary.sampleBootVolume()
-            let scannedSections = SpaceCleanerEngine.scanAll(runningApps: runningApps) { [weak self] statusText in
+            let scannedSections = SpaceCleanerEngine.scanAll(runningApps: runningApps, cancellation: cancellation) { [weak self] statusText in
                 Task { @MainActor [weak self] in
                     guard let self, self.scanGeneration == gen, self.isScanning else { return }
                     self.scanProgressText = statusText
@@ -567,6 +600,7 @@ public final class SpaceCleanerStore: ObservableObject {
 
     public func cancelScan() {
         guard isScanning else { return }
+        scanCancellation.cancel()
         scanGeneration &+= 1
         isScanning = false
         scanProgressText = ""
@@ -584,9 +618,11 @@ public final class SpaceCleanerStore: ObservableObject {
 
     public func toggleCategorySelection(_ id: CleanerCategoryID) {
         guard let idx = sections.firstIndex(where: { $0.id == id }) else { return }
-        let targetSelected = !sections[idx].isAllSelected
+        let targetSelected = sections[idx].items.contains { $0.allowsBulkSelection && !$0.isSelected }
         for i in sections[idx].items.indices {
-            sections[idx].items[i].isSelected = targetSelected
+            if sections[idx].items[i].allowsBulkSelection {
+                sections[idx].items[i].isSelected = targetSelected
+            }
         }
     }
 
@@ -595,6 +631,7 @@ public final class SpaceCleanerStore: ObservableObject {
               let iIdx = sections[sIdx].items.firstIndex(where: { $0.id == itemID }) else {
             return
         }
+        guard sections[sIdx].items[iIdx].runningAppName == nil else { return }
         sections[sIdx].items[iIdx].isSelected.toggle()
     }
 
@@ -610,7 +647,7 @@ public final class SpaceCleanerStore: ObservableObject {
     public func selectAllItems() {
         for sIdx in sections.indices {
             for iIdx in sections[sIdx].items.indices {
-                sections[sIdx].items[iIdx].isSelected = true
+                if sections[sIdx].items[iIdx].allowsBulkSelection { sections[sIdx].items[iIdx].isSelected = true }
             }
         }
     }
@@ -633,6 +670,19 @@ public final class SpaceCleanerStore: ObservableObject {
         guard !isCleaning && !isScanning else { return }
         let selectedItems = sections.flatMap { $0.items.filter(\.isSelected) }
         guard !selectedItems.isEmpty else { return }
+
+        let permanent = selectedItems.filter { $0.deletionAction != .moveToTrash }
+        let paths = permanent.flatMap(\.paths)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "确认清理所选的 \(selectedItems.count) 项？"
+        let trashCount = selectedItems.count - permanent.count
+        alert.informativeText = "\(trashCount) 项移至废纸篓，\(permanent.count) 项永久删除。已变化的文件将跳过。" +
+            (paths.isEmpty ? "" : "\n\n永久删除范围（含目录内容）\n" + paths.prefix(6).joined(separator: "\n") +
+                (paths.count > 6 ? "\n另有 \(paths.count - 6) 处" : ""))
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "确认清理")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
 
         isCleaning = true
         cleanProgressText = "正在安全清理 \(selectedItems.count) 项…"
@@ -719,7 +769,7 @@ public final class SpaceCleanerStore: ObservableObject {
         var metaByKey: [String: (name: String, appPath: String?)] = [:]
 
         for item in baseItems {
-            let key = item.displayName.lowercased()
+            let key = item.scope.rawValue + "::" + (item.appBundlePath ?? item.sourcePath)
             grouped[key, default: []].append(item)
             if metaByKey[key] == nil || (metaByKey[key]?.appPath == nil && item.appBundlePath != nil) {
                 metaByKey[key] = (item.displayName, item.appBundlePath ?? metaByKey[key]?.appPath)
@@ -796,19 +846,17 @@ public final class SpaceCleanerStore: ObservableObject {
     /// Toggles a single launchd startup item ON or OFF (User LaunchAgents need zero password;
     /// System LaunchDaemons use macOS's native on-demand Touch ID / admin prompt with zero background root daemon).
     public func setStartupItemEnabled(_ item: StartupItemInfo, enabled: Bool) {
-        guard item.canToggleDirectly, togglingStartupItemID == nil else { return }
+        guard item.canToggleDirectly, !isScanningStartupItems, togglingStartupItemID == nil else { return }
         togglingStartupItemID = item.id
         let itemCopy = item
-        let runningSnap = Self.snapshotRunningProcesses()
 
         workQueue.async { [weak self] in
             let outcome = SpaceCleanerEngine.toggleStartupItems([itemCopy], enabled: enabled, groupLabel: itemCopy.displayName)
-            let updatedItems = SpaceCleanerEngine.scanStartupItems(runningSnap: runningSnap)
 
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.togglingStartupItemID = nil
-                self.startupItems = updatedItems
+                self.refreshStartupItems()
                 self.startupStatusMessage = outcome.message
                 if itemCopy.scope == .selfLoginItem {
                     self.onSelfLoginItemChanged?()
@@ -820,20 +868,18 @@ public final class SpaceCleanerStore: ObservableObject {
     /// Toggles ALL launchd items in an App Group in one action (batching any system daemons into a single Touch ID / admin prompt).
     public func setStartupGroupEnabled(_ group: StartupAppGroup, enabled: Bool) {
         let toggleable = group.items.filter(\.canToggleDirectly)
-        guard !toggleable.isEmpty, togglingStartupItemID == nil else { return }
+        guard !toggleable.isEmpty, !isScanningStartupItems, togglingStartupItemID == nil else { return }
         togglingStartupItemID = group.id
         let groupName = group.displayName
         let includesSelf = toggleable.contains { $0.scope == .selfLoginItem }
-        let runningSnap = Self.snapshotRunningProcesses()
 
         workQueue.async { [weak self] in
             let outcome = SpaceCleanerEngine.toggleStartupItems(toggleable, enabled: enabled, groupLabel: groupName)
-            let updatedItems = SpaceCleanerEngine.scanStartupItems(runningSnap: runningSnap)
 
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.togglingStartupItemID = nil
-                self.startupItems = updatedItems
+                self.refreshStartupItems()
                 self.startupStatusMessage = outcome.message
                 if includesSelf {
                     self.onSelfLoginItemChanged?()
@@ -923,7 +969,7 @@ public final class SpaceCleanerStore: ObservableObject {
 
 // MARK: - Native Zero-Subprocess Rule Engine & Safety Sandbox
 
-private enum SpaceCleanerEngine {
+enum SpaceCleanerEngine {
     /// Minimum item threshold (512 KB) to avoid noisy 4 KB empty cache folders
     private static let minDisplayBytes: UInt64 = 512 * 1024
     /// Threshold for Large Downloads review list (100 MB)
@@ -1022,18 +1068,6 @@ private enum SpaceCleanerEngine {
             action: .deleteContents,
             relatedBundleIDs: []
         ),
-        StaticRule(
-            id: "sys.savedAppState",
-            category: .systemAndLogs,
-            title: "历史窗口恢复快照",
-            detail: "应用关闭后遗留的窗口状态缓存（Saved Application State）",
-            relativePaths: ["Library/Saved Application State"],
-            safety: .safe,
-            action: .deleteContents,
-            relatedBundleIDs: []
-        ),
-
-        // --- 2. Browsers & Desktop Apps (Strictly cache subdirs — NEVER touch Cookies/Bookmarks/Logins/Chats) ---
         StaticRule(
             id: "app.chromeCache",
             category: .browsersAndApps,
@@ -1202,7 +1236,7 @@ private enum SpaceCleanerEngine {
                 "Library/Application Support/LarkShell/GPUCache"
             ],
             safety: .review,
-            action: .deleteContents,
+            action: .moveToTrash,
             relatedBundleIDs: ["com.electron.lark", "com.bytedance.lark"]
         ),
         StaticRule(
@@ -1214,7 +1248,7 @@ private enum SpaceCleanerEngine {
                 "Library/Containers/com.tencent.xinWeChat/Data/Library/Caches"
             ],
             safety: .review,
-            action: .deleteContents,
+            action: .moveToTrash,
             relatedBundleIDs: ["com.tencent.xinwechat"]
         ),
         StaticRule(
@@ -1226,7 +1260,7 @@ private enum SpaceCleanerEngine {
                 "Library/Containers/com.tencent.qq/Data/Library/Caches"
             ],
             safety: .review,
-            action: .deleteContents,
+            action: .moveToTrash,
             relatedBundleIDs: ["com.tencent.qq"]
         ),
 
@@ -1262,7 +1296,7 @@ private enum SpaceCleanerEngine {
                 "Library/Developer/Xcode/tvOS DeviceSupport"
             ],
             safety: .review,
-            action: .deleteContents,
+            action: .moveToTrash,
             relatedBundleIDs: ["com.apple.dt.xcode"]
         ),
         StaticRule(
@@ -1272,7 +1306,7 @@ private enum SpaceCleanerEngine {
             detail: "过往打包上架/导出的 .xcarchive 归档，若需保留历史 dSYM 请勿勾选",
             relativePaths: ["Library/Developer/Xcode/Archives"],
             safety: .review,
-            action: .deleteContents,
+            action: .moveToTrash,
             relatedBundleIDs: ["com.apple.dt.xcode"]
         ),
         StaticRule(
@@ -1382,7 +1416,7 @@ private enum SpaceCleanerEngine {
             detail: "Conda pkgs 目录下下载的压缩包缓存（若多环境共享硬链接请先确认）",
             relativePaths: [".conda/pkgs", "miniconda3/pkgs", "anaconda3/pkgs", "opt/miniconda3/pkgs", "opt/anaconda3/pkgs"],
             safety: .review,
-            action: .deleteContents,
+            action: .moveToTrash,
             relatedBundleIDs: []
         ),
         StaticRule(
@@ -1412,7 +1446,7 @@ private enum SpaceCleanerEngine {
             detail: "~/.gradle/caches 下的历史构建与依赖缓存，下次构建将重新拉取",
             relativePaths: [".gradle/caches"],
             safety: .review,
-            action: .deleteContents,
+            action: .moveToTrash,
             relatedBundleIDs: []
         ),
         StaticRule(
@@ -1422,7 +1456,7 @@ private enum SpaceCleanerEngine {
             detail: "~/.m2/repository 中的 Java 依赖 jar 包缓存，清理后需联网重新下载",
             relativePaths: [".m2/repository"],
             safety: .review,
-            action: .deleteContents,
+            action: .moveToTrash,
             relatedBundleIDs: []
         ),
         StaticRule(
@@ -1442,7 +1476,7 @@ private enum SpaceCleanerEngine {
             detail: "~/.cache/huggingface 中下载的大模型权重缓存，体积大但重新下载耗时",
             relativePaths: [".cache/huggingface"],
             safety: .review,
-            action: .deleteContents,
+            action: .moveToTrash,
             relatedBundleIDs: []
         )
     ]
@@ -1451,9 +1485,11 @@ private enum SpaceCleanerEngine {
 
     static func scanAll(
         runningApps: [String: String],
+        cancellation: Progress = Progress(totalUnitCount: 1),
+        home: String = NSHomeDirectory(),
         onProgress: @escaping @Sendable (String) -> Void
     ) -> [CleanerCategorySection] {
-        let home = NSHomeDirectory()
+        let plan = ScanPlan(cancellation)
         let fm = FileManager.default
         var itemsByCategory: [CleanerCategoryID: [CleanerItem]] = [:]
         var noticesByCategory: [CleanerCategoryID: String] = [:]
@@ -1464,6 +1500,7 @@ private enum SpaceCleanerEngine {
         // 1. Evaluate curated static rules
         onProgress("正在扫描浏览器与开发者工具缓存…")
         for rule in staticRules {
+            if cancellation.isCancelled { return [] }
             var existingPaths: [String] = []
             var totalBytes: UInt64 = 0
             var totalFiles = 0
@@ -1476,7 +1513,7 @@ private enum SpaceCleanerEngine {
                 let excludeSubpaths: Set<String> = (rule.id == "sys.userLogs")
                     ? [URL(fileURLWithPath: home).appendingPathComponent("Library/Logs/DiagnosticReports").standardizedFileURL.path]
                     : []
-                let stats = measureDirectoryOrFile(atPath: abs, excludingPaths: excludeSubpaths)
+                let stats = plan.measure(atPath: abs, excludingPaths: excludeSubpaths)
                 if stats.bytes > 0 {
                     existingPaths.append(abs)
                     totalBytes &+= stats.bytes
@@ -1511,7 +1548,7 @@ private enum SpaceCleanerEngine {
         let leftoverItems = scanUninstalledAppLeftovers(
             home: home,
             runningApps: runningApps,
-            claimedPaths: &claimedNormalizedPaths
+            plan: plan, claimedPaths: &claimedNormalizedPaths
         )
         if !leftoverItems.isEmpty {
             itemsByCategory[.appLeftovers, default: []].append(contentsOf: leftoverItems)
@@ -1540,7 +1577,7 @@ private enum SpaceCleanerEngine {
                 let rv = try? entryURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
                 if rv?.isSymbolicLink == true { continue }
 
-                let stats = measureDirectoryOrFile(atPath: path)
+                let stats = plan.measure(atPath: path)
                 guard stats.bytes >= minDisplayBytes else { continue }
 
                 let friendlyName = resolveFriendlyAppName(forCacheFolder: name)
@@ -1625,7 +1662,8 @@ private enum SpaceCleanerEngine {
             for entry in trashEntries {
                 let p = entry.standardizedFileURL.path
                 guard isPathAllowedForRule(p, home: home) else { continue }
-                let stats = measureDirectoryOrFile(atPath: p)
+                let stats = plan.measure(atPath: p)
+                guard plan.roots[p] != nil else { continue }
                 trashTotalBytes &+= stats.bytes
                 trashTotalFiles += max(1, stats.files)
                 trashPaths.append(p)
@@ -1635,8 +1673,8 @@ private enum SpaceCleanerEngine {
                 let item = CleanerItem(
                     id: "trash.user",
                     category: .trash,
-                    title: "废纸篓中共有 \(trashEntries.count) 个项目",
-                    detail: "清空后将永久删除废纸篓中的文件并立即释放磁盘空间",
+                    title: "废纸篓中共有 \(trashPaths.count) 个项目",
+                    detail: "清空后将永久删除废纸篓中的文件，无法撤销",
                     paths: trashPaths,
                     byteSize: trashTotalBytes,
                     fileCount: trashTotalFiles,
@@ -1690,7 +1728,20 @@ private enum SpaceCleanerEngine {
         // Sort items inside each category by byteSize descending
         var result: [CleanerCategorySection] = []
         for cat in CleanerCategoryID.allCases {
-            let sorted = (itemsByCategory[cat] ?? []).sorted { $0.byteSize > $1.byteSize }
+            let sorted = (itemsByCategory[cat] ?? []).compactMap { original -> CleanerItem? in
+                var item = original
+                for path in item.paths {
+                    if cancellation.isCancelled { return nil }
+                    if plan.roots[path] == nil {
+                        // Single installer/download files are discovered without directory traversal.
+                        guard let file = ScannedFile(path), !file.directory else { return nil }
+                        item.inventory[path] = [path: file]
+                    } else {
+                        item.inventory[path] = plan.roots[path]
+                    }
+                }
+                return item
+            }.sorted { $0.byteSize > $1.byteSize }
             let notice = noticesByCategory[cat]
             if !sorted.isEmpty || notice != nil {
                 result.append(CleanerCategorySection(id: cat, items: sorted, permissionNotice: notice))
@@ -1704,10 +1755,11 @@ private enum SpaceCleanerEngine {
     static func executeCleanup(
         items: [CleanerItem],
         runningBundleIDs: Set<String> = [],
+        home: String = NSHomeDirectory(),
         onProgress: @escaping @Sendable (String) -> Void
     ) -> CleanupReport {
         let start = ProcessInfo.processInfo.systemUptime
-        let home = NSHomeDirectory()
+        var trashed: UInt64 = 0
         let fm = FileManager.default
 
         var recordsByCat: [CleanerCategoryID: [CleanupItemRecord]] = [:]
@@ -1722,114 +1774,55 @@ private enum SpaceCleanerEngine {
             var itemRemovedCount = 0
             var firstError: String? = nil
 
-            for rawPath in item.paths {
-                guard isPathSafeToMutate(rawPath, home: home) else {
-                    firstError = "受保护路径已跳过"
+            var identifiers = staticRules.first { $0.id == item.id }?.relatedBundleIDs ?? []
+            for prefix in ["cache.user.", "leftover."] where item.id.hasPrefix(prefix) {
+                identifiers.append(String(item.id.dropFirst(prefix.count)))
+            }
+            let busy = item.runningAppName != nil || identifiers.contains { runningBundleIDs.contains($0.lowercased()) }
+            for path in item.paths {
+                guard !busy else { firstError = "应用正在运行，请退出后重新扫描"; break }
+                guard let files = item.inventory[path], let root = files[path],
+                      isPathSafeToMutate(path, home: home), ScannedFile(path) == root else {
+                    firstError = "路径或内容已变化，请重新扫描"
                     continue
                 }
-                guard fm.fileExists(atPath: rawPath) else { continue }
-
-                let url = URL(fileURLWithPath: rawPath)
-
-                switch item.deletionAction {
-                case .moveToTrash:
-                    let before = measureDirectoryOrFile(atPath: rawPath)
+                if item.deletionAction == .moveToTrash {
+                    let check = ScanPlan(Progress(totalUnitCount: 1))
+                    let stats = check.measure(atPath: path)
+                    guard check.roots[path] == files else { firstError = "内容已变化，请重新扫描"; continue }
                     do {
-                        try fm.trashItem(at: url, resultingItemURL: nil)
-                        itemFreed &+= before.bytes
-                        itemRemovedCount += max(1, before.files)
-                    } catch let err as NSError {
-                        if err.code == NSFileWriteNoPermissionError || err.code == NSFileReadNoPermissionError {
-                            hadPermissionError = true
-                            firstError = "缺少系统权限"
-                        } else {
-                            firstError = err.localizedDescription
-                        }
+                        try fm.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+                        itemFreed &+= stats.bytes
+                        itemRemovedCount += max(1, stats.files)
+                    } catch {
+                        firstError = error.localizedDescription
+                        hadPermissionError = (error as NSError).code == NSFileWriteNoPermissionError || hadPermissionError
                     }
+                    continue
+                }
 
-                case .emptyTrashItem:
-                    let before = measureDirectoryOrFile(atPath: rawPath)
-                    do {
-                        try fm.removeItem(at: url)
-                        itemFreed &+= before.bytes
-                        itemRemovedCount += max(1, before.files)
-                    } catch let err as NSError {
-                        if err.code == NSFileWriteNoPermissionError || err.code == NSFileReadNoPermissionError {
-                            hadPermissionError = true
-                            firstError = "受系统保护或文件占用中"
-                        } else {
-                            firstError = err.localizedDescription
-                        }
-                    }
-
-                case .deleteContents:
-                    var isDir: ObjCBool = false
-                    guard fm.fileExists(atPath: rawPath, isDirectory: &isDir) else { continue }
-
-                    if !isDir.boolValue {
-                        let before = measureDirectoryOrFile(atPath: rawPath)
-                        do {
-                            try fm.removeItem(at: url)
-                            itemFreed &+= before.bytes
-                            itemRemovedCount += 1
-                        } catch let err as NSError {
-                            if err.code == NSFileWriteNoPermissionError || err.code == NSFileReadNoPermissionError {
-                                hadPermissionError = true
-                                firstError = "部分文件受系统保护或正在使用"
-                            } else if firstError == nil {
-                                firstError = err.localizedDescription
-                            }
-                        }
+                // Remove leaves before their parents. rmdir fails safely if new children appeared.
+                for name in files.keys.sorted(by: >) {
+                    guard let old = files[name] else { continue }
+                    if old.directory && name == path && item.deletionAction == .deleteContents { continue }
+                    guard (name == path || name.hasPrefix(path + "/")),
+                          isPathSafeToMutate(name, home: home), let now = ScannedFile(name),
+                          old.directory ? (now.directory && old.inode == now.inode && old.device == now.device) : now == old else {
+                        firstError = "部分文件已变化，请重新扫描"
                         continue
                     }
-
-                    // Delete directory children while keeping the cache container directory intact
-                    let excludeSubpaths: Set<String> = (item.id == "sys.userLogs")
-                        ? [URL(fileURLWithPath: home).appendingPathComponent("Library/Logs/DiagnosticReports").standardizedFileURL.path]
-                        : []
-
-                    guard let children = try? fm.contentsOfDirectory(
-                        at: url,
-                        includingPropertiesForKeys: nil,
-                        options: []
-                    ) else {
-                        hadPermissionError = true
-                        firstError = "无权访问该目录"
+                    guard (old.directory ? rmdir(name) : unlink(name)) == 0 else {
+                        if errno == EACCES || errno == EPERM { hadPermissionError = true }
+                        firstError = "部分内容已变化或无法移除"
                         continue
                     }
-
-                    for child in children {
-                        let childPath = child.standardizedFileURL.path
-                        if excludeSubpaths.contains(childPath) { continue }
-                        if item.id == "sys.savedAppState" {
-                            let nameLower = child.lastPathComponent.lowercased()
-                            if nameLower.hasSuffix(".savedstate") {
-                                let bid = String(nameLower.dropLast(".savedstate".count))
-                                if runningBundleIDs.contains(bid) { continue }
-                            }
-                        }
-                        guard isPathSafeToMutate(childPath, home: home) else { continue }
-
-                        let childStats = measureDirectoryOrFile(atPath: childPath)
-                        do {
-                            try fm.removeItem(at: child)
-                            itemFreed &+= childStats.bytes
-                            itemRemovedCount += max(1, childStats.files)
-                        } catch let err as NSError {
-                            if err.code == NSFileWriteNoPermissionError || err.code == NSFileReadNoPermissionError {
-                                hadPermissionError = true
-                                if firstError == nil {
-                                    firstError = "部分文件被系统或正在运行的软件占用"
-                                }
-                            } else if firstError == nil {
-                                firstError = "部分项目无法删除"
-                            }
-                        }
-                    }
+                    itemFreed &+= old.bytes
+                    if !old.directory { itemRemovedCount += 1 }
                 }
             }
 
-            totalFreed &+= itemFreed
+            if item.deletionAction == .moveToTrash { trashed &+= itemFreed }
+            else { totalFreed &+= itemFreed }
             totalFiles += itemRemovedCount
 
             let record = CleanupItemRecord(
@@ -1847,8 +1840,8 @@ private enum SpaceCleanerEngine {
         var summaries: [CleanupCategorySummary] = []
         for cat in CleanerCategoryID.allCases {
             guard let records = recordsByCat[cat], !records.isEmpty else { continue }
-            let cleaned = records.filter { $0.freedBytes > 0 || $0.skippedReason == nil }
-            let skipped = records.filter { $0.freedBytes == 0 && $0.skippedReason != nil }
+            let cleaned = records.filter { $0.skippedReason == nil }
+            let skipped = records.filter { $0.skippedReason != nil }
             let freed = records.reduce(0) { $0 &+ $1.freedBytes }
             summaries.append(
                 CleanupCategorySummary(
@@ -1864,6 +1857,7 @@ private enum SpaceCleanerEngine {
         return CleanupReport(
             finishedAt: Date(),
             durationSeconds: elapsed,
+            trashedBytes: trashed,
             totalFreedBytes: totalFreed,
             totalRemovedFiles: totalFiles,
             categorySummaries: summaries,
@@ -1873,66 +1867,39 @@ private enum SpaceCleanerEngine {
 
     // MARK: - APFS Real Allocated Size Measurement & Path Safety
 
-    private static func measureDirectoryOrFile(
-        atPath path: String,
-        excludingPaths: Set<String> = []
-    ) -> (bytes: UInt64, files: Int) {
-        let fm = FileManager.default
-        let url = URL(fileURLWithPath: path)
-        let keys: [URLResourceKey] = [
-            .isRegularFileKey,
-            .isDirectoryKey,
-            .isSymbolicLinkKey,
-            .totalFileAllocatedSizeKey,
-            .fileAllocatedSizeKey,
-            .fileSizeKey
-        ]
+    final class ScanPlan {
+        let cancellation: Progress
+        var roots: [String: FileInventory] = [:]
 
-        guard let topRV = try? url.resourceValues(forKeys: Set(keys)) else {
-            return (0, 0)
-        }
-        if topRV.isSymbolicLink == true {
-            return (0, 0)
-        }
-        if topRV.isRegularFile == true {
-            let sz = UInt64(topRV.totalFileAllocatedSize ?? topRV.fileAllocatedSize ?? topRV.fileSize ?? 0)
-            return (sz, 1)
-        }
+        init(_ cancellation: Progress) { self.cancellation = cancellation }
 
-        guard let enumerator = fm.enumerator(
-            at: url,
-            includingPropertiesForKeys: keys,
-            options: [],
-            errorHandler: { _, _ in true }
-        ) else {
-            return (0, 0)
-        }
-
-        var totalBytes: UInt64 = 0
-        var totalFiles = 0
-
-        for case let fileURL as URL in enumerator {
-            if !excludingPaths.isEmpty {
-                let p = fileURL.standardizedFileURL.path
-                if excludingPaths.contains(p) {
-                    enumerator.skipDescendants()
-                    continue
+        func measure(atPath path: String, excludingPaths: Set<String> = []) -> (bytes: UInt64, files: Int) {
+            guard !cancellation.isCancelled, let root = ScannedFile(path) else { return (0, 0) }
+            var inventory = [path: root]
+            var bytes = root.bytes
+            var count = root.directory ? 0 : 1
+            if root.directory {
+                var complete = true
+                guard let walk = FileManager.default.enumerator(
+                    at: URL(fileURLWithPath: path), includingPropertiesForKeys: [],
+                    errorHandler: { _, _ in complete = false; return false }
+                ) else { return (0, 0) }
+                for case let url as URL in walk {
+                    if cancellation.isCancelled { return (0, 0) }
+                    let name = url.path
+                    guard !excludingPaths.contains(name), let file = ScannedFile(name), file.device == root.device else {
+                        walk.skipDescendants()
+                        continue
+                    }
+                    inventory[name] = file
+                    bytes &+= file.bytes
+                    if !file.directory { count += 1 }
                 }
+                guard complete, ScannedFile(path) == root else { return (0, 0) }
             }
-            guard let rv = try? fileURL.resourceValues(forKeys: Set(keys)) else { continue }
-            if rv.isSymbolicLink == true {
-                if rv.isDirectory == true {
-                    enumerator.skipDescendants()
-                }
-                continue
-            }
-            if rv.isRegularFile == true {
-                let sz = UInt64(rv.totalFileAllocatedSize ?? rv.fileAllocatedSize ?? rv.fileSize ?? 0)
-                totalBytes &+= sz
-                totalFiles += 1
-            }
+            roots[path] = inventory
+            return (bytes, count)
         }
-        return (totalBytes, totalFiles)
     }
 
     private static func isProtectedCacheName(_ name: String) -> Bool {
@@ -1950,7 +1917,9 @@ private enum SpaceCleanerEngine {
     private static func isPathAllowedForRule(_ path: String, home: String) -> Bool {
         let stdHome = URL(fileURLWithPath: home).standardizedFileURL.path
         let stdPath = URL(fileURLWithPath: path).standardizedFileURL.path
-        guard stdPath.hasPrefix(stdHome + "/"), stdPath != stdHome else {
+        guard stdPath.hasPrefix(stdHome + "/"), stdPath == path,
+              URL(fileURLWithPath: path).resolvingSymlinksInPath().path ==
+                URL(fileURLWithPath: home).resolvingSymlinksInPath().path + String(path.dropFirst(stdHome.count)) else {
             return false
         }
         for frag in forbiddenAbsoluteFragments {
@@ -2006,7 +1975,7 @@ private enum SpaceCleanerEngine {
     private static func scanUninstalledAppLeftovers(
         home: String,
         runningApps: [String: String],
-        claimedPaths: inout Set<String>
+        plan: ScanPlan, claimedPaths: inout Set<String>
     ) -> [CleanerItem] {
         let fm = FileManager.default
         let installedBundleIDs = collectInstalledBundleIDs(home: home, runningApps: runningApps)
@@ -2033,7 +2002,7 @@ private enum SpaceCleanerEngine {
 
             for entryURL in entries {
                 let path = entryURL.standardizedFileURL.path
-                guard !claimedPaths.contains(path), isPathAllowedForRule(path, home: home) else { continue }
+                guard !claimedPaths.contains(where: { $0 == path || $0.hasPrefix(path + "/") || path.hasPrefix($0 + "/") }), isPathAllowedForRule(path, home: home) else { continue }
                 let rv = try? entryURL.resourceValues(forKeys: [.isSymbolicLinkKey])
                 if rv?.isSymbolicLink == true { continue }
 
@@ -2055,7 +2024,7 @@ private enum SpaceCleanerEngine {
                     continue
                 }
 
-                let stats = measureDirectoryOrFile(atPath: path)
+                let stats = plan.measure(atPath: path)
                 guard stats.bytes > 0 else { continue }
 
                 pathsByBundleID[bidLower, default: []].append((path, loc.label, stats.bytes, stats.files))
@@ -2064,19 +2033,13 @@ private enum SpaceCleanerEngine {
 
         // Also pair matching ~/Library/Preferences/<bid>.plist ONLY for bundle IDs already confirmed as leftovers
         let prefsDir = URL(fileURLWithPath: home).appendingPathComponent("Library/Preferences").standardizedFileURL
-        for bidLower in Array(pathsByBundleID.keys) {
-            if let entries = try? fm.contentsOfDirectory(at: prefsDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-                for entryURL in entries where entryURL.pathExtension.lowercased() == "plist" {
-                    let stem = entryURL.deletingPathExtension().lastPathComponent.lowercased()
-                    if stem == bidLower {
-                        let p = entryURL.standardizedFileURL.path
-                        if isPathAllowedForRule(p, home: home) {
-                            let stats = measureDirectoryOrFile(atPath: p)
-                            pathsByBundleID[bidLower, default: []].append((p, "Preferences", stats.bytes, max(1, stats.files)))
-                        }
-                    }
-                }
-            }
+        let preferences = (try? fm.contentsOfDirectory(at: prefsDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        for entry in preferences where entry.pathExtension.lowercased() == "plist" {
+            let stem = entry.deletingPathExtension().lastPathComponent.lowercased()
+            let path = entry.standardizedFileURL.path
+            guard pathsByBundleID[stem] != nil, isPathAllowedForRule(path, home: home) else { continue }
+            let stats = plan.measure(atPath: path)
+            if stats.files > 0 { pathsByBundleID[stem]?.append((path, "Preferences", stats.bytes, stats.files)) }
         }
 
         var items: [CleanerItem] = []
@@ -2300,14 +2263,9 @@ private enum SpaceCleanerEngine {
                 let isRunning: Bool = {
                     if dirSpec.isVault { return false }
                     if runningSnap.bundleIDs.contains(label.lowercased()) { return true }
-                    for b in assocBundles where runningSnap.bundleIDs.contains(b.lowercased()) {
-                        return true
-                    }
                     if let exec = expandedExec {
                         let lowerExec = URL(fileURLWithPath: exec).standardizedFileURL.path.lowercased()
                         if runningSnap.executablePaths.contains(lowerExec) { return true }
-                        let baseName = URL(fileURLWithPath: exec).lastPathComponent.lowercased()
-                        if runningSnap.executableNames.contains(baseName) { return true }
                     }
                     return false
                 }()
@@ -2357,7 +2315,7 @@ private enum SpaceCleanerEngine {
                     let helperBundle = Bundle(url: helperURL)
                     let bid = helperBundle?.bundleIdentifier ?? helperURL.deletingPathExtension().lastPathComponent
                     let isRunning = runningSnap.bundleIDs.contains(bid.lowercased())
-                    let isEnabled = userDisabledOverrides[bid].map { !$0 } ?? isRunning
+                    let isEnabled = userDisabledOverrides[bid].map { !$0 } ?? false
                     results.append(
                         StartupItemInfo(
                             id: "loginItem::\(helperURL.path)",
@@ -2393,7 +2351,7 @@ private enum SpaceCleanerEngine {
                     }
                     let label = (dict["Label"] as? String) ?? plistURL.deletingPathExtension().lastPathComponent
                     let isRunning = runningSnap.bundleIDs.contains(label.lowercased())
-                    let isEnabled = userDisabledOverrides[label].map { !$0 } ?? (systemDisabledOverrides[label].map { !$0 } ?? isRunning)
+                    let isEnabled = userDisabledOverrides[label].map { !$0 } ?? (systemDisabledOverrides[label].map { !$0 } ?? false)
                     results.append(
                         StartupItemInfo(
                             id: "btmPlist::\(plistURL.path)",
@@ -2510,13 +2468,8 @@ private enum SpaceCleanerEngine {
 
         // 2. Global LaunchAgents run inside gui/<uid> — launchctl enable/disable & bootout/bootstrap work directly for current user!
         for item in globalAgents {
-            guard isSafeLaunchdLabel(item.label) else { continue }
-            if enabled {
-                _ = runLaunchctl(["enable", "\(guiDomain)/\(item.label)"])
-                _ = runLaunchctl(["bootstrap", guiDomain, item.sourcePath])
-            } else {
-                _ = runLaunchctl(["disable", "\(guiDomain)/\(item.label)"])
-                _ = runLaunchctl(["bootout", guiDomain, item.sourcePath])
+            if let failure = changeService(item, domain: guiDomain, enabled: enabled) {
+                errors.append(failure)
             }
         }
 
@@ -2527,29 +2480,30 @@ private enum SpaceCleanerEngine {
                 guard isSafeLaunchdLabel(item.label),
                       item.sourcePath.hasPrefix("/Library/LaunchDaemons/"),
                       item.sourcePath.hasSuffix(".plist") else {
+                    errors.append("跳过无效配置 " + item.label)
                     continue
                 }
                 let qLabel = shellSingleQuoted("system/\(item.label)")
                 let qPath = shellSingleQuoted(item.sourcePath)
                 if enabled {
-                    commands.append("/bin/launchctl enable \(qLabel) || true")
-                    commands.append("/bin/launchctl bootstrap system \(qPath) || true")
+                    commands.append("/bin/launchctl enable \(qLabel)")
+                    commands.append("(/bin/launchctl print \(qLabel) >/dev/null 2>&1 || /bin/launchctl bootstrap system \(qPath))")
                 } else {
-                    commands.append("/bin/launchctl disable \(qLabel) || true")
-                    commands.append("/bin/launchctl bootout system \(qPath) || true")
+                    commands.append("/bin/launchctl disable \(qLabel)")
+                    commands.append("if /bin/launchctl print \(qLabel) >/dev/null 2>&1; then /bin/launchctl bootout system \(qPath); fi")
                 }
             }
             if !commands.isEmpty {
-                let scriptBody = commands.joined(separator: "; ")
+                let scriptBody = commands.joined(separator: " && ")
                 let adminOK = runWithNativeAdminPrompt(shellCommand: scriptBody)
                 if !adminOK {
-                    return (false, "已取消或未完成系统管理员授权，「\(groupLabel)」的系统守护状态未变更")
+                    errors.append("授权取消或系统服务切换未完成，请核对「\(groupLabel)」各项状态")
                 }
             }
         }
 
-        if let firstErr = errors.first {
-            return (false, firstErr)
+        if !errors.isEmpty {
+            return (false, errors.joined(separator: " · "))
         }
         let actionText = enabled ? "开启" : "关闭"
         return (true, "已\(actionText)「\(groupLabel)」开机启动项（共 \(items.count) 项）")
@@ -2584,9 +2538,25 @@ private enum SpaceCleanerEngine {
     }
 
     /// Explicit user-triggered toggle for a user-owned LaunchAgent (never called in polling).
-    static func toggleUserLaunchAgent(_ item: StartupItemInfo, enabled: Bool) -> (ok: Bool, message: String) {
+    private static func changeService(_ item: StartupItemInfo, domain: String, enabled: Bool,
+                                      path: String? = nil, run: ([String]) -> Int32 = runLaunchctl) -> String? {
+        guard isSafeLaunchdLabel(item.label) else { return "无效服务标签 " + item.label }
+        let service = domain + "/" + item.label
+        let loaded = run(["print", service]) == 0
+        guard run([enabled ? "enable" : "disable", service]) == 0 else { return item.label + " 设置失败" }
+        if loaded != enabled {
+            let args = enabled ? ["bootstrap", domain, path ?? item.sourcePath] : ["bootout", service]
+            if run(args) != 0 {
+                let restored = run([item.isEnabled ? "enable" : "disable", service]) == 0
+                return item.label + (restored ? " 加载或卸载失败，已恢复开关" : " 切换及恢复均失败，请检查系统设置")
+            }
+        }
+        return nil
+    }
+
+    static func toggleUserLaunchAgent(_ item: StartupItemInfo, enabled: Bool, home: String = NSHomeDirectory(),
+                                      run: ([String]) -> Int32 = runLaunchctl) -> (ok: Bool, message: String) {
         let fm = FileManager.default
-        let home = NSHomeDirectory()
         let uid = getuid()
         let domain = "gui/\(uid)"
         let activeDir = URL(fileURLWithPath: home).appendingPathComponent("Library/LaunchAgents", isDirectory: true).standardizedFileURL
@@ -2594,38 +2564,35 @@ private enum SpaceCleanerEngine {
         let currentURL = URL(fileURLWithPath: item.sourcePath).standardizedFileURL
         let fileName = currentURL.lastPathComponent
 
-        if enabled {
-            let destURL = activeDir.appendingPathComponent(fileName)
-            do {
-                try fm.createDirectory(at: activeDir, withIntermediateDirectories: true)
-                if currentURL.path != destURL.path, fm.fileExists(atPath: currentURL.path) {
-                    if fm.fileExists(atPath: destURL.path) {
-                        try fm.removeItem(at: destURL)
-                    }
-                    try fm.moveItem(at: currentURL, to: destURL)
+        let directory = enabled ? activeDir : vaultDir
+        let destination = directory.appendingPathComponent(fileName)
+        let sourceDir = currentURL.deletingLastPathComponent().path
+        guard (sourceDir == activeDir.path || sourceDir == vaultDir.path),
+              currentURL.pathExtension == "plist", isPathSafeToMutate(currentURL.path, home: home),
+              let data = try? Data(contentsOf: currentURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              plist["Label"] as? String == item.label else {
+            return (false, "配置已变化，请刷新后重试")
+        }
+        let moving = currentURL.path != destination.path
+        do {
+            if moving {
+                try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                guard isPathSafeToMutate(destination.path, home: home), !fm.fileExists(atPath: destination.path) else {
+                    return (false, "存在同名配置或路径已变化，未覆盖 " + fileName)
                 }
-                _ = runLaunchctl(["enable", "\(domain)/\(item.label)"])
-                _ = runLaunchctl(["bootstrap", domain, destURL.path])
-                return (true, "已开启用户启动项「\(item.displayName)」，已恢复并立即生效")
-            } catch {
-                return (false, "开启「\(item.displayName)」失败：\(error.localizedDescription)")
+                try fm.moveItem(at: currentURL, to: destination)
             }
-        } else {
-            let destURL = vaultDir.appendingPathComponent(fileName)
-            do {
-                try fm.createDirectory(at: vaultDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                _ = runLaunchctl(["disable", "\(domain)/\(item.label)"])
-                if currentURL.path.hasPrefix(activeDir.path + "/") {
-                    _ = runLaunchctl(["bootout", domain, currentURL.path])
-                    if fm.fileExists(atPath: destURL.path) {
-                        try fm.removeItem(at: destURL)
-                    }
-                    try fm.moveItem(at: currentURL, to: destURL)
+            if let failure = changeService(item, domain: domain, enabled: enabled, path: destination.path, run: run) {
+                if moving {
+                    do { try fm.moveItem(at: destination, to: currentURL) }
+                    catch { return (false, failure + "，配置保留在 " + destination.path) }
                 }
-                return (true, "已关闭用户启动项「\(item.displayName)」，配置已无损暂存，随时可重新开启")
-            } catch {
-                return (false, "关闭「\(item.displayName)」失败：\(error.localizedDescription)")
+                return (false, failure)
             }
+            return (true, "已更新 " + item.label)
+        } catch {
+            return (false, item.label + " 操作失败：" + error.localizedDescription)
         }
     }
 
@@ -2687,14 +2654,6 @@ private enum SpaceCleanerEngine {
                 let appPath = NSString.path(withComponents: Array(comps.prefix(idx + 1)))
                 let name = String(comps[idx].dropLast(4))
                 return (name, FileManager.default.fileExists(atPath: appPath) ? appPath : nil)
-            }
-            // Special case for helpers living under /Library/Application Support/Lemon/ etc.
-            let lowerLabel = label.lowercased()
-            if lowerLabel.hasPrefix("com.tencent.lemon") {
-                let lemonApp = "/Applications/Tencent Lemon.app"
-                if FileManager.default.fileExists(atPath: lemonApp) {
-                    return ("Tencent Lemon", lemonApp)
-                }
             }
             let base = URL(fileURLWithPath: exec).lastPathComponent
             if !base.isEmpty { return (base, nil) }

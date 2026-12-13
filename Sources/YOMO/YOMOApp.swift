@@ -182,6 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         redrawStatusBadge(force: true)
+        AppUpdateStore.acknowledgeLaunch()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

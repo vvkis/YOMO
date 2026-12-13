@@ -134,7 +134,7 @@ private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate
         // Move immediately out of URLSession's ephemeral temp location before this callback returns
         let stageDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("YOMO-Update-\(UUID().uuidString)", isDirectory: true)
-        let fileName = downloadTask.response?.suggestedFilename ?? "YOMO-update.dmg"
+        let fileName = downloadTask.originalRequest?.url?.pathExtension.lowercased() == "zip" ? "update.zip" : "update.dmg"
         let destURL = stageDir.appendingPathComponent(fileName)
         do {
             try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
@@ -278,15 +278,19 @@ public final class AppUpdateStore: ObservableObject {
 
     // MARK: - Download & Verify
 
+    private var downloadID: UUID?
+
     public func downloadAvailableUpdate() {
         guard let release = state.availableRelease, !state.isBusy else { return }
         cleanupActiveStaging()
         state = .downloading(release, progress: 0, downloadedBytes: 0, totalBytes: release.assetSizeBytes)
 
+        let id = UUID()
+        downloadID = id
         let delegate = UpdateDownloadDelegate(
             onProgress: { [weak self] progress, downloaded, total in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.downloadID == id else { return }
                     if case .downloading(let currentRelease, _, _, _) = self.state,
                        currentRelease.version == release.version {
                         let resolvedTotal = total > 0 ? total : release.assetSizeBytes
@@ -296,7 +300,11 @@ public final class AppUpdateStore: ObservableObject {
             },
             onFinished: { [weak self] result in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.downloadID == id else {
+                        if case .success(let file) = result { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+                        return
+                    }
+                    self.downloadID = nil
                     self.downloadTask = nil
                     self.downloadSession?.finishTasksAndInvalidate()
                     self.downloadSession = nil
@@ -329,6 +337,8 @@ public final class AppUpdateStore: ObservableObject {
     }
 
     public func cancelDownload() {
+        guard case .downloading = state else { return }
+        downloadID = nil
         downloadTask?.cancel()
         downloadTask = nil
         downloadSession?.invalidateAndCancel()
@@ -375,7 +385,7 @@ public final class AppUpdateStore: ObservableObject {
     // MARK: - Atomic In-Place Upgrade & Relaunch
 
     public func installAndRelaunch() {
-        guard case .readyToInstall(let release, let stagedAppPath, let stagingRootPath, _) = state else {
+        guard case .readyToInstall(let release, let stagedAppPath, let stagingRootPath, true) = state else {
             return
         }
 
@@ -412,31 +422,17 @@ public final class AppUpdateStore: ObservableObject {
             onPrepareForUpgradeQuit?()
             NSApp.terminate(nil)
         } else {
-            // Non-writable /Applications (standard user): request one-time native macOS admin authorization
-            workQueue.async { [weak self] in
-                let ok = Self.launchPrivilegedSwapHelper(
-                    oldPID: pid,
-                    stagedAppPath: stagedAppPath,
-                    targetAppPath: targetPath,
-                    stagingRootPath: stagingRootPath
-                )
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if ok {
-                        self.activeStagingRootPath = nil
-                        self.onPrepareForUpgradeQuit?()
-                        NSApp.terminate(nil)
-                    } else {
-                        self.state = .readyToInstall(
-                            release,
-                            stagedAppPath: stagedAppPath,
-                            stagingRootPath: stagingRootPath,
-                            sha256Verified: true
-                        )
-                    }
-                }
-            }
+            state = .failed("当前应用目录不可写。请从发布页下载安装包，通过访达手动替换。")
         }
+    }
+
+    public static func acknowledgeLaunch() {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "--yomo-update-id"), i + 1 < args.count,
+              let id = UUID(uuidString: args[i + 1]) else { return }
+        let ready = FileManager.default.temporaryDirectory
+            .appendingPathComponent("YOMO-Update-" + id.uuidString).appendingPathComponent("ready")
+        try? Data("ready".utf8).write(to: ready, options: .withoutOverwriting)
     }
 
     public func openReleasesPage() {
@@ -544,10 +540,10 @@ public final class AppUpdateStore: ObservableObject {
         if payload.draft == true { return nil }
 
         let installerAsset = payload.assets.first(where: {
-            $0.name.lowercased().hasSuffix(".dmg")
+            supportsHost($0.name) && $0.name.lowercased().hasSuffix(".dmg")
         }) ?? payload.assets.first(where: {
             let lower = $0.name.lowercased()
-            return lower.hasSuffix(".zip") && !lower.contains("source")
+            return supportsHost(lower) && lower.hasSuffix(".zip") && !lower.contains("source")
         })
 
         guard let asset = installerAsset,
@@ -604,7 +600,7 @@ public final class AppUpdateStore: ObservableObject {
                         .split(whereSeparator: { $0 == " " || $0 == "\t" })
                     if parts.count >= 2 {
                         let name = String(parts[1]).trimmingCharacters(in: CharacterSet(charactersIn: "*./"))
-                        if name.lowercased().hasSuffix(".dmg") {
+                        if supportsHost(name) && name.lowercased().hasSuffix(".dmg") {
                             assetName = name
                             break
                         }
@@ -713,42 +709,41 @@ public final class AppUpdateStore: ObservableObject {
     }
 
     private nonisolated static func parseSemVer(_ raw: String) -> (numbers: [Int], prerelease: String?) {
-        let clean = normalizeVersion(raw)
+        let clean = normalizeVersion(raw).components(separatedBy: "+")[0]
         let parts = clean.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
         let nums = parts[0].split(separator: ".").map { Int($0) ?? 0 }
         let pre = parts.count > 1 ? String(parts[1]) : nil
         return (nums, pre)
     }
 
-    private nonisolated static func verifyAndExtract(
+    private nonisolated static func supportsHost(_ name: String) -> Bool {
+        let n = name.lowercased()
+        if n.contains("universal") { return true }
+        #if arch(arm64)
+        return !n.contains("intel") && !n.contains("x86_64") && !n.contains("amd64")
+        #else
+        return !n.contains("arm64") && !n.contains("silicon")
+        #endif
+    }
+
+    nonisolated static func verifyAndExtract(
         archiveURL: URL,
         stageRoot: URL,
         release: AppReleaseInfo,
         expectedBundleID: String
     ) -> Result<(appURL: URL, sha256Verified: Bool), Error> {
-        // 1. Optional SHA-256 verification against Release SHA256SUMS.txt via Apple CryptoKit
-        var sha256Verified = false
-        if let checksumsURL = release.checksumsURL {
-            do {
-                let expectedHash = try fetchExpectedSHA256(from: checksumsURL, assetName: release.assetName)
-                if let expectedHash {
-                    let actualHash = try computeFileSHA256(at: archiveURL)
-                    guard actualHash.caseInsensitiveCompare(expectedHash) == .orderedSame else {
-                        return .failure(NSError(
-                            domain: "YOMOUpdate",
-                            code: -10,
-                            userInfo: [NSLocalizedDescriptionKey: "安装包 SHA-256 校验未通过，已中止升级以保护安全"]
-                        ))
-                    }
-                    sha256Verified = true
-                }
-            } catch {
-                return .failure(NSError(
-                    domain: "YOMOUpdate",
-                    code: -11,
-                    userInfo: [NSLocalizedDescriptionKey: "校验文件完整性失败：\(error.localizedDescription)"]
-                ))
+        do {
+            guard let url = release.checksumsURL,
+                  let expected = try fetchExpectedSHA256(from: url, assetName: release.assetName),
+                  try computeFileSHA256(at: archiveURL).caseInsensitiveCompare(expected) == .orderedSame else {
+                return .failure(NSError(domain: "YOMOUpdate", code: -10, userInfo: [
+                    NSLocalizedDescriptionKey: "缺少有效的 SHA-256 校验记录或安装包不匹配，已停止升级。"
+                ]))
             }
+        } catch {
+            return .failure(NSError(domain: "YOMOUpdate", code: -11, userInfo: [
+                NSLocalizedDescriptionKey: "校验文件完整性失败：\(error.localizedDescription)"
+            ]))
         }
 
         let fm = FileManager.default
@@ -765,7 +760,7 @@ public final class AppUpdateStore: ObservableObject {
             }
             let attachCode = runProcess(
                 "/usr/bin/hdiutil",
-                ["attach", "-nobrowse", "-readonly", "-noverify", "-noautoopen", "-mountpoint", mountPoint.path, archiveURL.path]
+                ["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint", mountPoint.path, archiveURL.path]
             )
             guard attachCode == 0 else {
                 return .failure(NSError(domain: "YOMOUpdate", code: -12, userInfo: [NSLocalizedDescriptionKey: "挂载新版本 DMG 镜像失败"]))
@@ -817,11 +812,25 @@ public final class AppUpdateStore: ObservableObject {
             return .failure(NSError(domain: "YOMOUpdate", code: -18, userInfo: [NSLocalizedDescriptionKey: "新版本应用包缺少可执行文件"]))
         }
 
-        // 3. Remove downloaded archive to save temp space and clear quarantine on staged app for smooth relaunch
+        #if arch(arm64)
+        let arch = NSNumber(value: CPU_TYPE_ARM64)
+        #else
+        let arch = NSNumber(value: CPU_TYPE_X86_64)
+        #endif
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let currentOS = "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+        guard execName == "YOMO", Bundle(url: stagedAppURL)?.executableArchitectures?.contains(arch) == true,
+              let version = plist["CFBundleShortVersionString"] as? String,
+              normalizeVersion(version) == normalizeVersion(release.version),
+              let minimum = plist["LSMinimumSystemVersion"] as? String,
+              minimum.compare(currentOS, options: .numeric) != .orderedDescending,
+              runProcess("/usr/bin/codesign", ["--verify", "--deep", "--strict", stagedAppURL.path]) == 0 else {
+            return .failure(NSError(domain: "YOMOUpdate", code: -19, userInfo: [
+                NSLocalizedDescriptionKey: "版本、处理器架构、最低系统版本或代码签名检查未通过，已停止升级。"
+            ]))
+        }
         try? fm.removeItem(at: archiveURL)
-        _ = runProcess("/usr/bin/xattr", ["-dr", "com.apple.quarantine", stagedAppURL.path])
-
-        return .success((stagedAppURL, sha256Verified))
+        return .success((stagedAppURL, true))
     }
 
     private nonisolated static func findAppBundle(in dir: URL) -> URL? {
@@ -847,18 +856,22 @@ public final class AppUpdateStore: ObservableObject {
     private nonisolated static func fetchExpectedSHA256(from url: URL, assetName: String) throws -> String? {
         let data = try Data(contentsOf: url)
         guard let text = String(data: data, encoding: .utf8) else { return nil }
+        var result: String?
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
             let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
             guard parts.count >= 2 else { continue }
             let hash = String(parts[0])
-            let file = String(parts[1]).trimmingCharacters(in: CharacterSet(charactersIn: "*./"))
+            var file = String(parts[1])
+            if file.hasPrefix("*") { file.removeFirst() }
+            if file.hasPrefix("./") { file.removeFirst(2) }
             if file == assetName && hash.count == 64 && hash.allSatisfy(\.isHexDigit) {
-                return hash
+                guard result == nil else { return nil }
+                result = hash
             }
         }
-        return nil
+        return result
     }
 
     private nonisolated static func computeFileSHA256(at url: URL) throws -> String {
@@ -874,7 +887,7 @@ public final class AppUpdateStore: ObservableObject {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    private nonisolated static func buildSwapShellScript(
+    nonisolated static func buildSwapShellScript(
         oldPID: Int32,
         stagedAppPath: String,
         targetAppPath: String,
@@ -882,7 +895,8 @@ public final class AppUpdateStore: ObservableObject {
     ) -> String {
         let qStaged = shellSingleQuoted(stagedAppPath)
         let qTarget = shellSingleQuoted(targetAppPath)
-        let qBackup = shellSingleQuoted(targetAppPath + ".yomo-update-backup")
+        let token = URL(fileURLWithPath: stagingRootPath).lastPathComponent.dropFirst("YOMO-Update-".count)
+        let qBackup = shellSingleQuoted(targetAppPath + ".backup-" + token)
         let qStageRoot = shellSingleQuoted(stagingRootPath)
         return """
         #!/bin/sh
@@ -892,25 +906,29 @@ public final class AppUpdateStore: ObservableObject {
             sleep 0.1
             i=$((i + 1))
         done
+        if kill -0 "$OLD_PID" 2>/dev/null; then exit 1; fi
         STAGED=\(qStaged)
         TARGET=\(qTarget)
         BACKUP=\(qBackup)
-        rm -rf "$BACKUP"
-        if [ -e "$TARGET" ]; then
-            mv "$TARGET" "$BACKUP" || exit 1
-        fi
-        if mv "$STAGED" "$TARGET"; then
-            rm -rf "$BACKUP"
-            /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
-            /usr/bin/open "$TARGET"
-        else
-            if [ -e "$BACKUP" ]; then
-                mv "$BACKUP" "$TARGET"
+        ROOT=\(qStageRoot)
+        [ -d "$STAGED" ] && [ -d "$TARGET" ] && [ ! -e "$BACKUP" ] || exit 1
+        /bin/mv "$TARGET" "$BACKUP" || { /usr/bin/open "$TARGET"; exit 1; }
+        if /bin/mv "$STAGED" "$TARGET"; then
+            if /usr/bin/open -n "$TARGET" --args --yomo-update-id \(shellSingleQuoted(String(token))); then
+                i=0
+                while [ ! -f "$ROOT/ready" ] && [ $i -lt 300 ]; do
+                    sleep 0.1
+                    i=$((i + 1))
+                done
+                if [ -f "$ROOT/ready" ]; then
+                    /bin/rm -rf "$BACKUP" "$ROOT"
+                    exit 0
+                fi
             fi
-            /usr/bin/open "$TARGET"
-            exit 1
+            /bin/mv "$TARGET" "$STAGED" || exit 1
         fi
-        rm -rf \(qStageRoot)
+        /bin/mv "$BACKUP" "$TARGET" && /usr/bin/open "$TARGET"
+        exit 1
         """
     }
 
@@ -920,9 +938,18 @@ public final class AppUpdateStore: ObservableObject {
         targetAppPath: String,
         stagingRootPath: String
     ) -> Bool {
+        let local = targetAppPath + ".staged-" + UUID().uuidString
+        let fm = FileManager.default
+        do {
+            try fm.copyItem(atPath: stagedAppPath, toPath: local)
+        } catch { return false }
+        guard Self.runProcess("/usr/bin/codesign", ["--verify", "--strict", "--deep", local]) == 0 else {
+            try? fm.removeItem(atPath: local)
+            return false
+        }
         let script = Self.buildSwapShellScript(
             oldPID: oldPID,
-            stagedAppPath: stagedAppPath,
+            stagedAppPath: local,
             targetAppPath: targetAppPath,
             stagingRootPath: stagingRootPath
         )
@@ -939,36 +966,9 @@ public final class AppUpdateStore: ObservableObject {
             try proc.run()
             return true
         } catch {
+            try? fm.removeItem(atPath: local)
             return false
         }
-    }
-
-    private nonisolated static func launchPrivilegedSwapHelper(
-        oldPID: Int32,
-        stagedAppPath: String,
-        targetAppPath: String,
-        stagingRootPath: String
-    ) -> Bool {
-        let script = buildSwapShellScript(
-            oldPID: oldPID,
-            stagedAppPath: stagedAppPath,
-            targetAppPath: targetAppPath,
-            stagingRootPath: stagingRootPath
-        )
-        let scriptURL = URL(fileURLWithPath: stagingRootPath).appendingPathComponent("apply-update.sh")
-        do {
-            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
-        } catch {
-            return false
-        }
-
-        let cmd = "nohup /bin/sh \(shellSingleQuoted(scriptURL.path)) >/dev/null 2>&1 &"
-        let escaped = cmd
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        let appleScript = "do shell script \"\(escaped)\" with administrator privileges"
-        return runProcess("/usr/bin/osascript", ["-e", appleScript]) == 0
     }
 
     private nonisolated static func shellSingleQuoted(_ raw: String) -> String {

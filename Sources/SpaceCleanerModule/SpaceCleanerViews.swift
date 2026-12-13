@@ -175,7 +175,7 @@ public struct SpaceCleanerPopoverView: View {
                     Image(systemName: "sparkles")
                         .font(.system(size: 20, weight: .medium))
                         .foregroundStyle(ConsoleTheme.accent)
-                    Text("安全扫描 Mac 可释放空间")
+                    Text("安全扫描 Mac 可清理空间")
                         .font(.system(size: 12, weight: .semibold))
                     Text("覆盖应用缓存、浏览器、Xcode/Homebrew/npm/pip 开发缓存、旧安装包与废纸篓，逐项勾选确认后再清理")
                         .font(.system(size: 10))
@@ -204,7 +204,7 @@ public struct SpaceCleanerPopoverView: View {
                 // Quick preset row
                 HStack(spacing: 6) {
                     popoverPresetChip("智能推荐") { store.applySmartSelection() }
-                    popoverPresetChip("全选") { store.selectAllItems() }
+                    popoverPresetChip("全选推荐") { store.selectAllItems() }
                     popoverPresetChip("不选") { store.clearAllSelections() }
                     Spacer()
                     Text("已选 \(store.selectedItemCount)/\(store.totalItemCount)")
@@ -427,11 +427,11 @@ public struct SpaceCleanerPopoverView: View {
         if store.isScanning { return "正在扫描磁盘…" }
         if store.isCleaning { return "正在清理空间…" }
         if let report = store.lastReport {
-            return "已释放 \(SpaceByteFormatter.format(report.totalFreedBytes))"
+            return "删除 \(SpaceByteFormatter.format(report.totalFreedBytes)) · 移入废纸篓 \(SpaceByteFormatter.format(report.trashedBytes))"
         }
         if store.hasScanned {
             return store.totalReclaimableBytes > 0
-                ? "可释放 \(SpaceByteFormatter.format(store.totalReclaimableBytes))"
+                ? "可清理 \(SpaceByteFormatter.format(store.totalReclaimableBytes))"
                 : "空间状态良好"
         }
         return "Mac 空间清理"
@@ -442,7 +442,7 @@ public struct SpaceCleanerPopoverView: View {
             return "清理 \(report.totalCleanedEntries) 项（\(report.totalRemovedFiles) 个文件）· 耗时 \(String(format: "%.1fs", report.durationSeconds))"
         }
         if store.hasScanned {
-            return "已勾选 \(store.selectedItemCount) 项 · 预计释放 \(SpaceByteFormatter.format(store.selectedBytes))"
+            return "已勾选 \(store.selectedItemCount) 项 · 合计 \(SpaceByteFormatter.format(store.selectedBytes))"
         }
         return "0 子进程原生扫描 · 逐项勾选可控"
     }
@@ -760,9 +760,9 @@ public struct SpaceCleanerConsoleView: View {
                                 .monospacedDigit()
                         }
 
-                        Spacer(minLength: 10)
+                    }
 
-                        HStack(spacing: 8) {
+                    HStack(spacing: 8) {
                             if store.isScanning {
                                 ConsoleActionButton("停止扫描", variant: .standard) {
                                     store.cancelScan()
@@ -778,14 +778,13 @@ public struct SpaceCleanerConsoleView: View {
                                 ConsoleActionButton(
                                     store.isCleaning
                                         ? "清理中…"
-                                        : "清理选中项 (\(SpaceByteFormatter.format(store.selectedBytes)))",
+                                        : "清理所选…",
                                     variant: .prominent
                                 ) {
                                     store.cleanSelectedItems()
                                 }
                                 .disabled(store.isCleaning || store.selectedItemCount == 0)
                             }
-                        }
                     }
 
                     // Disk Capacity Progress Bar
@@ -831,7 +830,7 @@ public struct SpaceCleanerConsoleView: View {
 
             // 3. Detailed Post-Clean Report Card (Shows EXACTLY what was cleaned!)
             if let report = store.lastReport {
-                ConsoleCard("本次清理报告（共释放 \(SpaceByteFormatter.format(report.totalFreedBytes))）") {
+                ConsoleCard("永久删除 \(SpaceByteFormatter.format(report.totalFreedBytes)) · 移至废纸篓 \(SpaceByteFormatter.format(report.trashedBytes))") {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(spacing: 10) {
                             Image(systemName: "checkmark.seal.fill")
@@ -862,7 +861,7 @@ public struct SpaceCleanerConsoleView: View {
                                     Text(summary.id.title)
                                         .font(.system(size: 12.5, weight: .semibold))
                                     Spacer()
-                                    Text("释放 \(SpaceByteFormatter.format(summary.freedBytes))")
+                                    Text("处理 \(SpaceByteFormatter.format(summary.freedBytes))")
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(ConsoleTheme.accent)
                                         .monospacedDigit()
@@ -959,7 +958,7 @@ public struct SpaceCleanerConsoleView: View {
                     }
                 } else {
                     HStack(spacing: 8) {
-                        Text("扫描清单（共 \(store.totalItemCount) 项 · 已勾选 \(store.selectedItemCount) 项，预计释放 \(SpaceByteFormatter.format(store.selectedBytes))）")
+                        Text("扫描清单（共 \(store.totalItemCount) 项 · 已勾选 \(store.selectedItemCount) 项，合计 \(SpaceByteFormatter.format(store.selectedBytes))）")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
@@ -969,7 +968,7 @@ public struct SpaceCleanerConsoleView: View {
                         ConsoleActionButton("智能推荐", variant: .standard) {
                             store.applySmartSelection()
                         }
-                        ConsoleActionButton("全选", variant: .standard) {
+                        ConsoleActionButton("全选推荐", variant: .standard) {
                             store.selectAllItems()
                         }
                         ConsoleActionButton("取消全选", variant: .standard) {
@@ -1019,19 +1018,19 @@ public struct SpaceCleanerConsoleView: View {
     }
 
     private var consoleHeadline: String {
-        if store.isScanning { return "正在深度扫描本机可释放空间…" }
+        if store.isScanning { return "正在深度扫描本机可清理空间…" }
         if store.isCleaning { return "正在安全执行清理…" }
         if store.hasScanned {
             return store.totalReclaimableBytes > 0
-                ? "发现 \(SpaceByteFormatter.format(store.totalReclaimableBytes)) 可释放空间"
+                ? "发现 \(SpaceByteFormatter.format(store.totalReclaimableBytes)) 可清理空间"
                 : "磁盘状态良好，暂无大体积冗余缓存"
         }
-        return "点击「开始扫描」分析可释放空间"
+        return "点击「开始扫描」分析可清理空间"
     }
 
     private var consoleSubline: String {
         if store.hasScanned {
-            return "已勾选 \(store.selectedItemCount) / \(store.totalItemCount) 项 · 本次将释放 \(SpaceByteFormatter.format(store.selectedBytes))"
+            return "已勾选 \(store.selectedItemCount) / \(store.totalItemCount) 项 · 合计 \(SpaceByteFormatter.format(store.selectedBytes))"
         }
         return "扫描应用缓存、浏览器、Xcode/Homebrew/npm/pip/Cargo/Gradle、旧安装包、大文件与废纸篓"
     }
